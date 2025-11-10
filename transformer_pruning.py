@@ -33,7 +33,6 @@ def _reason_from_exception(e: Exception) -> str:
 
 class PassthroughBlock(nn.Module):
     def forward(self, *args, **kwargs):
-        # Gibt die ersten Hidden States zurück, egal wie das Modell sie nennt
         if len(args) >= 1:
             return args[0]
         for key in ("x", "hidden_states", "h", "state", "inputs"):
@@ -50,7 +49,6 @@ def _find_backbone_in_classifier(clf: object) -> nn.Module:
         if isinstance(mod, nn.Module):
             return mod
 
-    # Fallback: alles durchgehen und erstes nn.Module nehmen
     for k in dir(clf):
         try:
             v = getattr(clf, k)
@@ -73,7 +71,6 @@ def _find_block_container(backbone: nn.Module) -> Tuple[nn.Module, Union[nn.Sequ
         if blk is not None:
             return backbone, blk, name
 
-    # manche Architekturen haben backbone.encoder.layers o. Ä.
     enc = getattr(backbone, "encoder", None)
     if isinstance(enc, nn.Module):
         for name in ("blocks", "layers", "layer"):
@@ -94,7 +91,6 @@ def _y_layernorm_importance(block: nn.Module) -> float:
     if not lns:
         return 0.0
 
-    # nimm die LN mit der größten Dim, oft die „Haupt“-LN
     ln = max(
         lns,
         key=lambda m: (getattr(m, "normalized_shape", [0])[0] if hasattr(m, "normalized_shape") else 0),
@@ -206,14 +202,12 @@ def prune_transformer_blocks(
         if not changed:
             _log(verbose, "Kein weiterer Block entfernbar. Pruning beendet.")
 
-    # Falls während des Prunings nie ein gültiger Wert gesetzt wurde: jetzt messen
     if last_metric_value is None or last_metric_name is None:
         t0 = time.perf_counter()
         q = compute_quality(ctx, metric=metric, average=average, verbose=False)
         last_metric_value, last_metric_name = q.metric_value, q.metric_name
         last_infer_time = time.perf_counter() - t0
 
-    # jetzt noch aktuelle Parameter zählen
     nonzero = _count_nonzero_params(backbone)
 
     return TransformerPruneReport(
