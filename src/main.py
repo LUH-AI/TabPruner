@@ -1,9 +1,13 @@
 import time
 import torch
+
 from cli_config import parse_args_to_config
 from tabpfn_runtime import init_tabpfn, compute_quality
 from transformer_pruning import prune_transformer_blocks
-from up_sp_pipeline import up_sp_pipeline
+
+from unstructured_pruner import UnstructuredPruner
+from structured_pruner import StructuredPruner
+from pruner_pipeline import PrunerPipeline
 
 
 def main():
@@ -23,7 +27,7 @@ def main():
     t0 = time.perf_counter()
     base = compute_quality(ctx, metric=cfg.metric, average="macro", verbose=True)
     base_time = time.perf_counter() - t0
-    # wir haben jetzt nur noch einen Wert + Namen
+    
     qt_abs = base.metric_value * (1.0 - cfg.qt_pct / 100.0)
     print(
         f"{base.metric_name.upper()}0={base.metric_value:.4f} | "
@@ -31,6 +35,7 @@ def main():
         f"t_infer_base={base_time:.3f}s"
     )
 
+    # Block-Pruning (dein bestehender Schritt)
     report = prune_transformer_blocks(
         ctx=ctx,
         qt_abs=qt_abs,
@@ -45,13 +50,30 @@ def main():
         f"nonzero_params={report.nonzero_params}"
     )
 
-    pipeline = up_sp_pipeline(
+    unstructured_pruner = UnstructuredPruner(
+        step_pct=10.0,
+        max_steps=100,
+        verbose=True,
+    )
+
+    structured_pruner = StructuredPruner(
+        criterion="L1",
+        epsilon=cfg.epsilon,
+        start_n=1.0,
+        max_pct=99.0,
+        verbose=True,
+    )
+
+    pipeline_runner = PrunerPipeline(
+        pruners=[unstructured_pruner, structured_pruner]
+    )
+
+    pipeline = pipeline_runner.run(
         ctx=ctx,
         qt_abs=qt_abs,
         epsilon=cfg.epsilon,
         metric=cfg.metric,
         average="macro",
-        sp_criterion="L1",
         max_outer_loops=5,
         verbose=True,
     )
