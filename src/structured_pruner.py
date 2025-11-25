@@ -1,29 +1,25 @@
 from __future__ import annotations
-from typing import List, Tuple, Literal, Dict, Any
+from typing import List, Tuple, Dict, Any, Optional
 
 import torch
 import torch.nn as nn
-import torch.nn.utils.prune as prune
 
-from base_pruner import BasePruner
+from pruner_utils import PrunerUtils
+from tabpfn_runtime import TabPFNContext
 
-class StructuredPruner(BasePruner):
+
+class StructuredPruner:
 
     def __init__(
         self,
-        criterion: Literal["L1", "L2"] = "L1",
-        epsilon: float = 1e-6,
-        start_n: float = 1.0,
-        max_pct: float = 99.0,
+        interval_width_pct: float = 10.0,
+        num_seeds: int = 5,
         verbose: bool = True,
-    ):
-        super().__init__(name="SP", verbose=verbose)
-        self.criterion = criterion
-        self.epsilon = epsilon
-        self.start_n = start_n
-        self.max_pct = max_pct
+    ) -> None:
+        self.interval_width_pct = float(interval_width_pct)
+        self.num_seeds = int(num_seeds)
+        self.verbose = verbose
 
-    # Hole die Module für das SP
     @staticmethod
     def _collect_structured_modules(backbone: nn.Module) -> List[nn.Linear]:
         modules: List[nn.Linear] = []
@@ -43,192 +39,248 @@ class StructuredPruner(BasePruner):
         row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
         return int(row_active.sum().item())
 
-    @classmethod
-    def _structured_prune_amounts_global(
-        cls,
-        modules: List[nn.Module],
-        n_percent: float,
-    ) -> List[Tuple[nn.Module, int]]:
-        remaining_total = 0
-        per_mod_remaining = []
-        # Sammle alle noch nicht 0 Strukturen
-        for m in modules:
-            r = cls._remaining_active_outputs_for_module(m)
-            per_mod_remaining.append(r)
-            remaining_total += r
-
-        if remaining_total == 0:
-            return [(m, 0) for m in modules]
-
-        # Berechne die Anzahl der Strukturen welche genullt werden können abhängig von der Prozentanzahl
-        frac = max(0.0, min(1.0, n_percent / 100.0))
-        target_float = remaining_total * frac
-        target_total = int(target_float)
-
-        # Wenn frac zwar > 0 aber total bei 0 ist, dann soll ein Wert zwischen 0 und 1 geprunt werden
-        # Ggf. haben wir 0.5% von 50. Dann sind das 0, also gehen wir auf mindestens 1
-        if frac > 0.0 and target_total == 0:
-            target_total = 1
-
-        # Wenn kleiner 0, dann mach nichts
-        if target_total <= 0:
-            return [(m, 0) for m in modules]
-
-        # Bestimme die Anzahl der Outputs von jedem Layer, welche geprunt werden sollen
-        raw = [target_total * r / remaining_total for r in per_mod_remaining]
-
-        # raw enthält floats. Wir können aber nicht z. B. 5,3 Outputs prunen, entwerder 5 oder 6.
-        # Also runden wir nun hier auf ganze Zahlen
-        assigned = [int(x) for x in raw]
-        # Falls die gerundeten Zahlen nicht mehr mit der totalen Anzahl zusammen passen, müssen wir
-        # den fehlenden Wert noch verteilen.
-        remainder = target_total - sum(assigned)
-        if remainder > 0:
-            # Finde heraus, welcher Layer wie viel verloren hat
-            fracs = [x - int(x) for x in raw]
-            # Sortiere um herauszufinden, welcher Layer am ehesten noch einen Output mehr haben darf
-            order = sorted(range(len(fracs)), key=lambda i: fracs[i], reverse=True)
-            for i in order[:remainder]:
-                assigned[i] += 1
-
-        # Gibt die Layer mit der absoluten Anzahl an Outputs zurück, welche geprunt werden sollen
-        return [(modules[i], assigned[i]) for i in range(len(modules))]
-
-    # Entferne hier die Masken aus der Output Struktur, damit wir wieder nur die Gewichte haben
     @staticmethod
-    def _bake_pruning_structured(modules: List[nn.Module]) -> None:
-        for m in modules:
-            if hasattr(m, "weight_mask"):
-                prune.remove(m, "weight")
-
-    # Setze bei genullten Gewichtsstrukturen auch den Bias auf 0
-    # Den brauchen wir nicht mehr, wenn die gesamte Struktur dazu 0 ist
-    @staticmethod
-    def _zero_bias_for_pruned_outputs(m: nn.Module) -> None:
-        if not hasattr(m, "bias") or not isinstance(m.bias, torch.Tensor):
-            return
-        if not hasattr(m, "weight_mask"):
-            return
-        W = m.weight
-        M = m.weight_mask
-        zeroed = (M.view(W.size(0), -1).sum(dim=1) == 0)
-        with torch.no_grad():
-            if m.bias.data.numel() == W.size(0):
-                m.bias.data[zeroed] = 0.0
-
-    def _apply_sp_mask_n_percent(
-        self,
+    def _collect_active_structures(
         backbone: nn.Module,
-        n_percent: float,
-        base_state: dict,
-    ) -> int:
-        backbone.load_state_dict(base_state)
-        # Hole die Module, welche geprunt werden können
-        modules = self._collect_structured_modules(backbone)
-        if not modules:
-            return 0
-        # Bestimme pro Layer die absolute Anzahl der Outputs, welche geprunt werden sollen
-        plan = self._structured_prune_amounts_global(modules, n_percent)
-        total_to_remove = sum(k for _, k in plan)
-        if total_to_remove <= 0:
-            return 0
-        pruned_units = 0
-        for m, k in plan:
-            if k <= 0:
+    ) -> List[Tuple[nn.Linear, int]]:
+        active_structs: List[Tuple[nn.Linear, int]] = []
+        for m in backbone.modules():
+            if not isinstance(m, nn.Linear):
                 continue
-            # Führe nun das tatsächliche pruning durch
-            prune.ln_structured(
-                m,
-                name="weight",
-                amount=k,
-                n=(1 if self.criterion == "L1" else 2),
-                dim=0,
-            )
-            # Wenn eine Struktur komplett 0 ist, dann braucht sie auch kein Bias mehr. Also diesen ggf. auch 0 setzen
-            self._zero_bias_for_pruned_outputs(m)
-            pruned_units += k
-        # Entferne die Masken
-        self._bake_pruning_structured(modules)
-        return pruned_units
+            W = m.weight
+            mask = getattr(m, "weight_mask", None)
+            if mask is not None:
+                M = mask
+            else:
+                M = (W != 0).to(W.dtype)
+            row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
+            idx = row_active.nonzero(as_tuple=False).view(-1)
+            for i in idx.tolist():
+                active_structs.append((m, int(i)))
+        return active_structs
+
+    @staticmethod
+    def _zero_structures(
+        structures: List[Tuple[nn.Linear, int]],
+        indices: torch.Tensor,
+    ) -> int:
+        if indices.numel() == 0:
+            return 0
+
+        zeroed = 0
+        with torch.no_grad():
+            for idx in indices.tolist():
+                m, row_idx = structures[idx]
+                W = m.weight.data
+                already_zero = bool((W[row_idx, :] == 0).all().item())
+                W[row_idx, :] = 0.0
+                if hasattr(m, "bias") and isinstance(m.bias, torch.Tensor):
+                    if m.bias.data.numel() == W.size(0):
+                        m.bias.data[row_idx] = 0.0
+                if not already_zero:
+                    zeroed += 1
+        return zeroed
 
     def prune(
         self,
-        ctx,
+        ctx: TabPFNContext,
         qt_abs: float,
         metric: str,
-        average: str = "macro",
+        average: str,
     ) -> Tuple[dict, float, float, int, str, Dict[str, Any]]:
+        if self.interval_width_pct <= 0.0 or self.interval_width_pct > 100.0:
+            raise ValueError(
+                "interval_width_pct muss im Bereich (0, 100] liegen, "
+                f"aktuell: {self.interval_width_pct}"
+            )
+
         clf = ctx.clf
-        backbone = self._find_backbone_in_classifier(clf)
+        backbone = PrunerUtils.find_backbone_in_classifier(clf)
 
         modules = self._collect_structured_modules(backbone)
         total_structs = 0
         for m in modules:
             total_structs += self._remaining_active_outputs_for_module(m)
 
-        if self.verbose:
-            print(f"[SP] Strukturen (aktiv) initial: {total_structs} (Criterion={self.criterion})")
-
-        base_state = self._snapshot_state_dict(backbone)
-        Q0, t0 = self._evaluate_Q(ctx, metric, average)
-        nonzero0 = self._count_nonzero_params(backbone)
+        base_state = PrunerUtils.snapshot_state_dict(backbone)
+        Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
+        nonzero0 = PrunerUtils.count_nonzero_params(backbone)
 
         if self.verbose:
-            print(f"[SP] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | t={t0:.3f}s | nonzero={nonzero0}")
+            print(
+                f"[SP-RAND] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
+                f"t={t0:.3f}s | nonzero={nonzero0} | "
+                f"active_structures={total_structs}"
+            )
 
         if total_structs == 0:
-            # Nichts zu prunen
-            label = f"SP(n≈0.00%, {self.criterion})"
+            label = "SP-RAND(p≈0.00%, base)"
             meta = {
                 "n_label": 0.0,
                 "history": [(0.0, Q0, nonzero0)],
-                "total_structures": 0,
+                "total_structures_before": 0,
+                "total_structures_after": 0,
+                "best_seed": None,
             }
             return base_state, Q0, t0, nonzero0, label, meta
 
-        best_state = base_state
-        best_Q = Q0
-        best_t = t0
-        last_good_n = 0.0
+        total_params_before: int = sum(p.numel() for p in backbone.parameters())
+
         history: List[Tuple[float, float, int]] = [(0.0, Q0, nonzero0)]
 
-        n = float(self.start_n)
-        while True:
-            if n < self.epsilon or n >= self.max_pct:
+        best_state: dict = base_state
+        best_Q: float = Q0
+        best_t: float = t0
+        best_pct: float = 0.0
+        best_seed: Optional[int] = None
+        best_nonzero: int = nonzero0
+
+        seeds: List[int] = [
+            int(torch.randint(0, 2**31 - 1, (1,)).item())
+            for _ in range(max(1, self.num_seeds))
+        ]
+
+        interval_width_pct: float = float(self.interval_width_pct)
+        num_intervals: int = max(1, int(round(100.0 / interval_width_pct)))
+
+        any_seed_worked = False
+
+        for seed in seeds:
+            if self.verbose:
+                print(f"[SP-RAND] Versuche Seed={seed}")
+
+            backbone.load_state_dict(base_state)
+            active_structs = self._collect_active_structures(backbone)
+            N: int = len(active_structs)
+            if N == 0:
                 if self.verbose:
-                    print(f"[SP] Abbruch: n={n:.6f}%")
+                    print("[SP-RAND] Keine aktiven Strukturen im Base-Status.")
                 break
 
-            # Führe das pruning auf das aktuelle backbone aus
-            nulled = self._apply_sp_mask_n_percent(backbone, n, base_state)
-            Q, dt = self._evaluate_Q(ctx, metric, average)
-            nonzero = self._count_nonzero_params(backbone)
-            history.append((n, Q, nonzero))
+            gen = torch.Generator()
+            gen.manual_seed(seed)
+            perm = torch.randperm(N, generator=gen)
 
-            if nulled < 1 or Q < qt_abs:
+            seed_best_state: Optional[dict] = None
+            seed_best_Q: float = float("-inf")
+            seed_best_t: float = 0.0
+            seed_best_pct: float = 0.0
+            seed_best_nonzero: int = float("inf")
+
+            for interval_idx in range(1, num_intervals + 1):
+                end_pct: float = interval_width_pct * interval_idx
+                if end_pct > 100.0:
+                    end_pct = 100.0
+                start_pct: float = max(0.0, end_pct - interval_width_pct)
+
+                if end_pct <= 0.0 or start_pct >= 100.0:
+                    continue
+
+                k_start: int = int(N * (start_pct / 100.0))
+                k_end: int = int(N * (end_pct / 100.0))
+                k_start = max(0, min(N, k_start))
+                k_end = max(0, min(N, k_end))
+
+                if k_end <= k_start:
+                    continue
+
+                chosen_indices: torch.Tensor = perm[k_start:k_end]
+                k_structs: int = int(chosen_indices.numel())
+                if k_structs <= 0:
+                    continue
+
+                backbone.load_state_dict(base_state)
+
+                zeroed = self._zero_structures(active_structs, chosen_indices)
+
+                Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
+                nonzero = PrunerUtils.count_nonzero_params(backbone)
+                history.append((end_pct, Qn, nonzero))
+
                 if self.verbose:
-                    print(f"[SP] Schritt verworfen @ n={n:.3f}% -> halbiere")
-                n *= 0.5
-                continue
+                    modules_now = self._collect_structured_modules(backbone)
+                    active_structs_now = 0
+                    for m in modules_now:
+                        active_structs_now += self._remaining_active_outputs_for_module(m)
 
-            if self.verbose:
-                print(f"[SP] OK @ n={n:.3f}%: Q={Q:.4f} | t={dt:.3f}s | nonzero={nonzero}")
+                    print(
+                        f"[SP-RAND] [{start_pct:.1f}%,{end_pct:.1f}%] "
+                        f"{k_structs} structures | Q={Qn:.4f} | t={dt:.3f}s | "
+                        f"active_structures={active_structs_now}"
+                    )
 
-            last_good_n = n
-            best_Q = Q
-            best_t = dt
-            best_state = self._snapshot_state_dict(backbone)
-            break
+                if Qn >= qt_abs:
+                    better_for_seed = False
+                    if Qn > seed_best_Q:
+                        better_for_seed = True
+                    elif Qn == seed_best_Q and nonzero < seed_best_nonzero:
+                        better_for_seed = True
 
+                    if better_for_seed:
+                        seed_best_state = PrunerUtils.snapshot_state_dict(backbone)
+                        seed_best_Q = Qn
+                        seed_best_t = dt
+                        seed_best_pct = end_pct
+                        seed_best_nonzero = nonzero
+
+            if seed_best_state is not None:
+                any_seed_worked = True
+
+                best_state = seed_best_state
+                best_Q = seed_best_Q
+                best_t = seed_best_t
+                best_pct = seed_best_pct
+                best_seed = seed
+                best_nonzero = seed_best_nonzero
+
+                if self.verbose:
+                    print(
+                        f"[SP-RAND] Seed={seed} liefert besten Kandidaten: "
+                        f"p = {best_pct:.3f}%, Q={best_Q:.4f}, nonzero={best_nonzero}. "
+                        f"Weitere Seeds werden nicht mehr getestet."
+                    )
+                break
+
+        # finalen Zustand laden (kann Basiszustand sein, falls kein Seed funktioniert)
         backbone.load_state_dict(best_state)
 
-        label = f"SP(n≈{last_good_n:.2f}%, {self.criterion})"
-        meta: Dict[str, Any] = {
-            "n_label": float(last_good_n),
-            "history": history,
-            "total_structures": total_structs,
-        }
+        nonzero_final: int = PrunerUtils.count_nonzero_params(backbone)
+        modules_final = self._collect_structured_modules(backbone)
+        total_structs_after: int = 0
+        for m in modules_final:
+            total_structs_after += self._remaining_active_outputs_for_module(m)
 
-        nonzero_final = self._count_nonzero_params(backbone)
+        pruned_structs: int = total_structs - total_structs_after
+        if total_structs > 0:
+            pct_pruned_structs: float = 100.0 * pruned_structs / total_structs
+        else:
+            pct_pruned_structs = 0.0
+        if total_params_before > 0:
+            pct_pruned_total: float = 100.0 * (nonzero0 - nonzero_final) / total_params_before
+        else:
+            pct_pruned_total = 0.0
+
+        if not any_seed_worked and self.verbose:
+            print(
+                "[SP-RAND] Kein Seed konnte irgendein Intervall mit Q >= QT_abs erreichen. "
+                "Basiszustand bleibt erhalten."
+            )
+
+        if self.verbose:
+            print(
+                f"[SP-RAND] Geprunte Strukturen={pruned_structs} von {total_structs} "
+                f"({pct_pruned_structs:.2f}% der Strukturen; "
+                f"{pct_pruned_total:.2f}% der Gesamt-Parameter nach Nonzero-Zählung)"
+            )
+
+        label = f"SP-RAND(p≈{best_pct:.2f}%, seed={best_seed})"
+        meta: Dict[str, Any] = {
+            "n_label": float(best_pct),
+            "history": history,
+            "total_structures_before": total_structs,
+            "total_structures_after": total_structs_after,
+            "best_seed": best_seed,
+            "seeds_tried": [int(s) for s in seeds],
+        }
 
         return best_state, best_Q, best_t, nonzero_final, label, meta

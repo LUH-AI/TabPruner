@@ -1,18 +1,24 @@
 from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple, Set, TYPE_CHECKING
+
 import time
+
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 
-SUPPORTED_METRICS = {"ac", "f1", "auc"}
+if TYPE_CHECKING:
+    from tabpfn import TabPFNClassifier
+
+SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
 
 
 @dataclass
 class TabPFNContext:
-    clf: object
+    clf: TabPFNClassifier
     X_train: pd.DataFrame
     y_train: np.ndarray
     X_val: pd.DataFrame
@@ -35,6 +41,7 @@ def _resolve_device(prefer: Optional[str] = None) -> str:
         return prefer
     try:
         import torch
+
         return "cuda" if torch.cuda.is_available() else "cpu"
     except Exception:
         return "cpu"
@@ -45,7 +52,11 @@ def _resolve_device(prefer: Optional[str] = None) -> str:
 # ds.default_target_attribute) und zusammen mit den Features in einem DataFrame
 # zurückgegeben. Zusätzlich wird der verwendete Zielspaltenname zurückgegeben,
 # damit der Rest der Pipeline weiß, welche Spalte das Target ist.
-def _load_openml_dataset(openml_id: int, verbose: bool = True, target_override: Optional[str] = None):
+def _load_openml_dataset(
+    openml_id: int,
+    verbose: bool = True,
+    target_override: Optional[str] = None,
+) -> Tuple[pd.DataFrame, str]:
     log = print if verbose else (lambda *a, **k: None)
     try:
         import openml
@@ -54,9 +65,9 @@ def _load_openml_dataset(openml_id: int, verbose: bool = True, target_override: 
 
     log(f"Lade OpenML-Datensatz {openml_id} ...")
     ds = openml.datasets.get_dataset(openml_id)
-    target_name = target_override or ds.default_target_attribute
+    target_name: str = target_override or ds.default_target_attribute
     X, y, _, _ = ds.get_data(target=target_name)
-    df = pd.concat([X, y.rename(target_name)], axis=1)
+    df: pd.DataFrame = pd.concat([X, y.rename(target_name)], axis=1)
     log(f"Geladen: {ds.name} | Zeilen: {df.shape[0]} | Spalten: {df.shape[1]} | Target: {target_name}")
     return df, target_name
 
@@ -72,16 +83,20 @@ def init_tabpfn(
     verbose: bool = True,
 ) -> TabPFNContext:
     log = print if verbose else (lambda *a, **k: None)
-    t0 = time.perf_counter()
+    t0: float = time.perf_counter()
 
     from tabpfn import TabPFNClassifier
 
-    data_frame, target_used = _load_openml_dataset(openml_id, verbose=verbose, target_override=target_col)
+    data_frame, target_used = _load_openml_dataset(
+        openml_id=openml_id,
+        verbose=verbose,
+        target_override=target_col,
+    )
 
     # x soll nur die Features haben
-    x = data_frame.drop(columns=[target_used])
+    x: pd.DataFrame = data_frame.drop(columns=[target_used])
     # y soll nur die Labels haben
-    y = data_frame[target_used].to_numpy()
+    y: np.ndarray = data_frame[target_used].to_numpy()
     log(f"Feature-Matrix: {x.shape} | Zielvektor: {y.shape}")
 
     log("Erzeuge Train/Validation-Split ...")
@@ -95,15 +110,15 @@ def init_tabpfn(
     )
     log(f"Train: {X_train.shape[0]} | Val: {X_val.shape[0]}")
 
-    dev = _resolve_device(device)
+    dev: str = _resolve_device(device)
     if n_passes is None:
         n_passes = 1 if dev == "cpu" else 8
     log(f"Device: {dev} | Ensembling-Durchläufe (für compute_quality): {n_passes}")
 
     # Das ist das TabPFN, welches wir dann trainieren und prunen
-    clf = TabPFNClassifier(device=dev)
+    clf: TabPFNClassifier = TabPFNClassifier(device=dev)
     log("Initialisiere TabPFN (fit) ...")
-    t_fit = time.perf_counter()
+    t_fit: float = time.perf_counter()
     clf.fit(X_train, y_train)
     log(f"Initialisierung abgeschlossen. Dauer: {time.perf_counter() - t_fit:.2f}s")
     log(f"Gesamtzeit init: {time.perf_counter() - t0:.2f}s")
@@ -116,7 +131,7 @@ def init_tabpfn(
         y_val=y_val,
         target_used=target_used,
         device=dev,
-        n_passes=n_passes,
+        n_passes=int(n_passes),
     )
 
 
@@ -130,40 +145,40 @@ def compute_quality(
 ) -> QualityResult:
     log = print if verbose else (lambda *a, **k: None)
 
-    m = metric.lower()
+    m: str = metric.lower()
     if m not in SUPPORTED_METRICS:
         raise ValueError(f"Unbekannte Metrik: {m}. Erlaubt: {sorted(SUPPORTED_METRICS)}")
 
-    t_inf = time.perf_counter()
+    t_inf: float = time.perf_counter()
     if ctx.n_passes <= 1:
         log("Erzeuge Vorhersagen (predict_proba) für den Validierungssplit ...")
-        # Hier werden vorhersagen für die jeweiligen Klassen erzeugt.
+        # Hier werden Vorhersagen für die jeweiligen Klassen erzeugt.
         # Beispiel: Ausgabe wäre [[0.1, 0.7, 0.2], [...], [...]]
         # Das bedeutet, dass TabPFN für den ersten Eintrag denkt: 
         # Zu 10% ist es Klasse 1
-        # ZU 70% ist es Klasse 2
+        # Zu 70% ist es Klasse 2
         # Zu 20% ist es Klasse 3
-        y_proba = ctx.clf.predict_proba(ctx.X_val)
+        y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
     else:
         log(f"Erzeuge Vorhersagen mit Ensembling über {ctx.n_passes} Durchläufe ...")
-        # Hier werden vorhersagen für die jeweiligen Klassen erzeugt und der Durchschnitt dazu genommen.
+        # Hier werden Vorhersagen für die jeweiligen Klassen erzeugt und der Durchschnitt dazu genommen.
         # Da es bei wiederholter Vorhersage zu leicht unterschiedlichen Ergebnissen kommen kann, nehmen
         # wir hier den Durchschnitt, damit wir ein stabileres Ergebnis bekommen.
-        probas = [ctx.clf.predict_proba(ctx.X_val) for _ in range(ctx.n_passes)]
+        probas: list[np.ndarray] = [ctx.clf.predict_proba(ctx.X_val) for _ in range(ctx.n_passes)]
         y_proba = np.mean(probas, axis=0)
     log(f"Vorhersagen erstellt. Dauer: {time.perf_counter() - t_inf:.2f}s")
 
-    y_true = ctx.y_val
-    y_pred = np.argmax(y_proba, axis=1)
+    y_true: np.ndarray = ctx.y_val
+    y_pred: np.ndarray = np.argmax(y_proba, axis=1)
 
-    classes = getattr(ctx.clf, "classes_", None)
+    classes: Optional[np.ndarray] = getattr(ctx.clf, "classes_", None)
 
-    # Hier werden ggf. nicht nummerische Werte (Strings) in nummerische Werte umgewandelt, damit sie
+    # Hier werden ggf. nichtnummerische Werte (Strings) in nummerische Werte umgewandelt, damit sie
     # vergleichbar mit den nummerischen Vorhersagen sind
     if classes is not None:
         if y_true.dtype.kind in ("U", "S", "O"):
-            class_to_idx = {label: idx for idx, label in enumerate(classes)}
-            y_true_idx = np.array([class_to_idx[val] for val in y_true], dtype=int)
+            class_to_idx: dict = {label: idx for idx, label in enumerate(classes)}
+            y_true_idx: np.ndarray = np.array([class_to_idx[val] for val in y_true], dtype=int)
         else:
             if not np.array_equal(np.sort(np.unique(y_true)), np.sort(np.unique(y_pred))):
                 class_to_idx = {label: idx for idx, label in enumerate(classes)}
@@ -175,22 +190,29 @@ def compute_quality(
 
     # Berechne hier die ACC
     if m == "ac":
-        val = accuracy_score(y_true_idx, y_pred)
+        val: float = float(accuracy_score(y_true_idx, y_pred))
 
     # Berechne hier den F1
     elif m == "f1":
-        val = f1_score(y_true_idx, y_pred, average=average, zero_division=0)
+        val = float(f1_score(y_true_idx, y_pred, average=average, zero_division=0))
 
     # Berechne hier AUC ROC
     else:
         try:
-            c = y_proba.shape[1]
+            c: int = int(y_proba.shape[1])
             if c == 2:
-                val = roc_auc_score(y_true_idx, y_proba[:, 1])
+                val = float(roc_auc_score(y_true_idx, y_proba[:, 1]))
             else:
-                val = roc_auc_score(y_true_idx, y_proba, multi_class="ovr", average=average)
+                val = float(
+                    roc_auc_score(
+                        y_true_idx,
+                        y_proba,
+                        multi_class="ovr",
+                        average=average,
+                    )
+                )
         except ValueError:
             val = 0.0
 
     log(f"Qualität ({m}): {val:.4f}")
-    return QualityResult(metric_name=m, metric_value=float(val))
+    return QualityResult(metric_name=m, metric_value=val)
