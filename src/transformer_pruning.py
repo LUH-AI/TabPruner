@@ -10,6 +10,7 @@ import torch.nn as nn
 
 from tabpfn_runtime import TabPFNContext, compute_quality
 
+
 @dataclass
 class TransformerPruneReport:
     removed_indices: List[int]
@@ -176,6 +177,7 @@ def prune_transformer_blocks(
     verbose: bool = True,
     max_blocks_per_round: Optional[int] = None,
     max_rounds: Optional[int] = None,
+    preselected_indices: Optional[Iterable[int]] = None,
 ) -> TransformerPruneReport:
     backbone: nn.Module = _find_backbone_in_classifier(ctx.clf)
     parent: nn.Module
@@ -210,114 +212,152 @@ def prune_transformer_blocks(
     last_infer_time: float = 0.0
     pruned_params_cumulative: int = 0
 
-    round_id: int = 0
-    changed: bool = True
+    if preselected_indices is not None:
+        idx_list = sorted({int(i) for i in preselected_indices})
+        _log(verbose, f"[REPLAY] Wende vorgegebene Block-Indizes an: {idx_list}")
 
-    while changed:
-        round_id += 1
-        if max_rounds is not None and round_id > max_rounds:
-            _log(verbose, f"[LIM] Maximale Rundenzahl erreicht ({max_rounds}).")
-            break
-
-        changed = False
-        error_reasons: Dict[int, str] = {}
-
-        importances: List[Tuple[float, int]] = []
-        for i, b in enumerate(blocks):
-            if isinstance(b, PassthroughBlock):
+        for i in idx_list:
+            if i < 0 or i >= len(blocks):
+                _log(
+                    verbose,
+                    f"[REPLAY] Ignoriere ungültigen Block-Index {i} "
+                    f"(gültig: 0..{len(blocks) - 1})",
+                )
                 continue
-            importance: float = _y_layernorm_importance(b)
-            importances.append((importance, i))
-
-        if not importances:
-            _log(verbose, "Keine verbleibenden entfernbaren Blöcke.")
-            break
-
-        order_by_importance: List[int] = [
-            i for _, i in sorted(importances, key=lambda t: t[0])
-        ]
-        _log(
-            verbose,
-            f"Runde {round_id}: Prüfreihenfolge "
-            f"(irrelevant -> relevant, aktuelle Indizes): {order_by_importance}",
-        )
-
-        tested: int = 0
-        for _, i in sorted(importances, key=lambda t: t[0]):
             if isinstance(blocks[i], PassthroughBlock):
+                _log(verbose, f"[REPLAY] Block {i} ist bereits Passthrough – übersprungen.")
                 continue
 
             original: nn.Module = blocks[i]
-            block_params = block_param_counts[i]
-
+            block_params = _count_total_params(original)
             blocks[i] = PassthroughBlock(template=original)
+            pruned_params_cumulative += block_params
 
             _log(
                 verbose,
-                f"  [TEST] Block (ursprünglicher Index) {i} "
-                f"| Block-Parameter={block_params}",
+                f"[REPLAY] Block {i} auf Passthrough gesetzt "
+                f"| Block-Parameter={block_params} "
+                f"| kumulativ geprunte Parameter={pruned_params_cumulative}",
             )
-            try:
-                t0: float = time.perf_counter()
-                q = compute_quality(ctx, metric=metric, average=average, verbose=False)
-                infer_time: float = time.perf_counter() - t0
-                _log(
-                    verbose,
-                    f"  [OK]   Block {i}: {q.metric_name.upper()}={q.metric_value:.4f} "
-                    f"| t={infer_time:.3f}s "
-                    f"| Block-Parameter={block_params}",
-                )
 
-                if q.metric_value >= qt_abs:
-                    removed.append(i)
-                    changed = True
-                    last_metric_value = q.metric_value
-                    last_metric_name = q.metric_name
-                    last_infer_time = infer_time
-                    pruned_params_cumulative += block_params
+        t0_replay: float = time.perf_counter()
+        q_replay = compute_quality(ctx, metric=metric, average=average, verbose=False)
+        last_metric_value = q_replay.metric_value
+        last_metric_name = q_replay.metric_name
+        last_infer_time = time.perf_counter() - t0_replay
 
-                    _log(
-                        verbose,
-                        f"         -> entfernt ({q.metric_name.upper()} >= QT_abs={qt_abs:.4f}) "
-                        f"| geprunte Parameter={block_params} "
-                        f"| kumulativ geprunte Parameter={pruned_params_cumulative}",
-                    )
-                else:
-                    blocks[i] = original
-                    _log(
-                        verbose,
-                        f"  [KEEP] Block {i}: {q.metric_name.upper()}={q.metric_value:.4f} "
-                        f"< QT_abs={qt_abs:.4f} (Rollback) "
-                        f"| geprunte Parameter=0 "
-                        f"| kumulativ geprunte Parameter={pruned_params_cumulative}",
-                    )
+        removed = [i for i in idx_list if 0 <= i < len(blocks)]
 
-            except Exception as e:
-                blocks[i] = original
-                reason: str = _reason_from_exception(e)
-                error_reasons[i] = reason
-                _log(
-                    verbose,
-                    f"  [ERR]  Block {i}: {reason} - Metriken nicht berechnet (Rollback)",
-                )
+    else:
+        round_id: int = 0
+        changed: bool = True
 
-            tested += 1
-            if max_blocks_per_round is not None and tested >= max_blocks_per_round:
-                _log(
-                    verbose,
-                    f"  [LIM]  Rundenlimit erreicht "
-                    f"(max_blocks_per_round={max_blocks_per_round}).",
-                )
+        while changed:
+            round_id += 1
+            if max_rounds is not None and round_id > max_rounds:
+                _log(verbose, f"[LIM] Maximale Rundenzahl erreicht ({max_rounds}).")
                 break
 
-        if error_reasons:
-            joined: str = "; ".join(
-                f"{k}->{v}" for k, v in sorted(error_reasons.items())
-            )
-            _log(verbose, f"  Zusammenfassung Fehler (Runde {round_id}): {joined}")
+            changed = False
+            error_reasons: Dict[int, str] = {}
 
-        if not changed:
-            _log(verbose, "Kein weiterer Block entfernbar. Pruning beendet.")
+            importances: List[Tuple[float, int]] = []
+            for i, b in enumerate(blocks):
+                if isinstance(b, PassthroughBlock):
+                    continue
+                importance: float = _y_layernorm_importance(b)
+                importances.append((importance, i))
+
+            if not importances:
+                _log(verbose, "Keine verbleibenden entfernbaren Blöcke.")
+                break
+
+            order_by_importance: List[int] = [
+                i for _, i in sorted(importances, key=lambda t: t[0])
+            ]
+            _log(
+                verbose,
+                f"Runde {round_id}: Prüfreihenfolge "
+                f"(irrelevant -> relevant, aktuelle Indizes): {order_by_importance}",
+            )
+
+            tested: int = 0
+            for _, i in sorted(importances, key=lambda t: t[0]):
+                if isinstance(blocks[i], PassthroughBlock):
+                    continue
+
+                original: nn.Module = blocks[i]
+                block_params = block_param_counts[i]
+
+                blocks[i] = PassthroughBlock(template=original)
+
+                _log(
+                    verbose,
+                    f"  [TEST] Block (ursprünglicher Index) {i} "
+                    f"| Block-Parameter={block_params}",
+                )
+                try:
+                    t0: float = time.perf_counter()
+                    q = compute_quality(ctx, metric=metric, average=average, verbose=False)
+                    infer_time: float = time.perf_counter() - t0
+                    _log(
+                        verbose,
+                        f"  [OK]   Block {i}: {q.metric_name.upper()}={q.metric_value:.4f} "
+                        f"| t={infer_time:.3f}s "
+                        f"| Block-Parameter={block_params}",
+                    )
+
+                    if q.metric_value >= qt_abs:
+                        removed.append(i)
+                        changed = True
+                        last_metric_value = q.metric_value
+                        last_metric_name = q.metric_name
+                        last_infer_time = infer_time
+                        pruned_params_cumulative += block_params
+
+                        _log(
+                            verbose,
+                            f"         -> entfernt ({q.metric_name.upper()} "
+                            f">= QT_abs={qt_abs:.4f}) "
+                            f"| geprunte Parameter={block_params} "
+                            f"| kumulativ geprunte Parameter={pruned_params_cumulative}",
+                        )
+                    else:
+                        blocks[i] = original
+                        _log(
+                            verbose,
+                            f"  [KEEP] Block {i}: {q.metric_name.upper()}={q.metric_value:.4f} "
+                            f"< QT_abs={qt_abs:.4f} (Rollback) "
+                            f"| geprunte Parameter=0 "
+                            f"| kumulativ geprunte Parameter={pruned_params_cumulative}",
+                        )
+
+                except Exception as e:
+                    blocks[i] = original
+                    reason: str = _reason_from_exception(e)
+                    error_reasons[i] = reason
+                    _log(
+                        verbose,
+                        f"  [ERR]  Block {i}: {reason} - Metriken nicht berechnet (Rollback)",
+                    )
+
+                tested += 1
+                if max_blocks_per_round is not None and tested >= max_blocks_per_round:
+                    _log(
+                        verbose,
+                        f"  [LIM]  Rundenlimit erreicht "
+                        f"(max_blocks_per_round={max_blocks_per_round}).",
+                    )
+                    break
+
+            if error_reasons:
+                joined: str = "; ".join(
+                    f"{k}->{v}" for k, v in sorted(error_reasons.items())
+                )
+                _log(verbose, f"  Zusammenfassung Fehler (Runde {round_id}): {joined}")
+
+            if not changed:
+                _log(verbose, "Kein weiterer Block entfernbar. Pruning beendet.")
 
     total_params_after: int = _count_total_params(backbone)
     nonzero_after: int = _count_nonzero_params(backbone)
@@ -372,3 +412,49 @@ def prune_transformer_blocks(
         infer_time_s=last_infer_time,
         nonzero_params=nonzero,
     )
+
+class TransformerBlockPruner:
+
+    def __init__(self, verbose: bool = True) -> None:
+        self.verbose: bool = verbose
+
+        self.removed_indices: List[int] = []
+        self.block_count: Optional[int] = None
+        self.final_metric_value: Optional[float] = None
+        self.metric_name: Optional[str] = None
+        self.infer_time_s: Optional[float] = None
+        self.nonzero_params: Optional[int] = None
+
+    def _reset_last_run(self) -> None:
+        self.removed_indices = []
+        self.block_count = None
+        self.final_metric_value = None
+        self.metric_name = None
+        self.infer_time_s = None
+        self.nonzero_params = None
+
+    def run(
+        self,
+        ctx: TabPFNContext,
+        qt_abs: float,
+        metric: str,
+        average: str,
+        verbose: Optional[bool] = None,
+    ) -> None:
+        self._reset_last_run()
+        use_verbose = self.verbose if verbose is None else verbose
+
+        report = prune_transformer_blocks(
+            ctx=ctx,
+            qt_abs=qt_abs,
+            metric=metric,
+            average=average,
+            verbose=use_verbose,
+        )
+
+        self.removed_indices = list(report.removed_indices)
+        self.block_count = int(report.block_count)
+        self.final_metric_value = float(report.final_metric_value)
+        self.metric_name = report.metric_name
+        self.infer_time_s = float(report.infer_time_s)
+        self.nonzero_params = int(report.nonzero_params)

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import List, Tuple, Dict, Any, Optional
+from typing import List, Sequence, Tuple, Optional, Dict, Any
 
 import torch
 import torch.nn as nn
@@ -9,16 +9,51 @@ from tabpfn_runtime import TabPFNContext
 
 
 class StructuredPruner:
-
-    def __init__(
-        self,
-        interval_width_pct: float = 10.0,
-        num_seeds: int = 5,
-        verbose: bool = True,
-    ) -> None:
-        self.interval_width_pct = float(interval_width_pct)
-        self.num_seeds = int(num_seeds)
+    def __init__(self, verbose: bool = True) -> None:
         self.verbose = verbose
+
+        self.last_state: Optional[dict] = None
+        self.last_Q: Optional[float] = None
+        self.last_t: Optional[float] = None
+        self.last_nonzero: Optional[int] = None
+        self.last_label: Optional[str] = None
+
+        self.history: List[Tuple[float, float, int]] = []
+
+        self.total_structures_before: Optional[int] = None
+        self.total_structures_after: Optional[int] = None
+        self.pruned_structs: Optional[int] = None
+        self.pct_pruned_structs: Optional[float] = None
+        self.pct_pruned_total: Optional[float] = None
+
+        self.best_seed: Optional[int] = None
+        self.seeds_tried: List[int] = []
+        self.interval_width_pct: Optional[float] = None
+        self.num_seeds: Optional[int] = None
+        self.accepted_intervals: List[Tuple[float, float]] = []
+        self.seeds_from_outside: Optional[bool] = None
+
+    def _reset_last_run(self) -> None:
+        self.last_state = None
+        self.last_Q = None
+        self.last_t = None
+        self.last_nonzero = None
+        self.last_label = None
+
+        self.history = []
+
+        self.total_structures_before = None
+        self.total_structures_after = None
+        self.pruned_structs = None
+        self.pct_pruned_structs = None
+        self.pct_pruned_total = None
+
+        self.best_seed = None
+        self.seeds_tried = []
+        self.interval_width_pct = None
+        self.num_seeds = None
+        self.accepted_intervals = []
+        self.seeds_from_outside = None
 
     @staticmethod
     def _collect_structured_modules(backbone: nn.Module) -> List[nn.Linear]:
@@ -87,11 +122,16 @@ class StructuredPruner:
         qt_abs: float,
         metric: str,
         average: str,
-    ) -> Tuple[dict, float, float, int, str, Dict[str, Any]]:
-        if self.interval_width_pct <= 0.0 or self.interval_width_pct > 100.0:
+        *,
+        interval_width_pct: float,
+        seeds: Optional[Sequence[int]] = None,
+    ) -> None:
+        self._reset_last_run()
+
+        if interval_width_pct <= 0.0 or interval_width_pct > 100.0:
             raise ValueError(
                 "interval_width_pct muss im Bereich (0, 100] liegen, "
-                f"aktuell: {self.interval_width_pct}"
+                f"aktuell: {interval_width_pct}"
             )
 
         clf = ctx.clf
@@ -101,10 +141,13 @@ class StructuredPruner:
         total_structs = 0
         for m in modules:
             total_structs += self._remaining_active_outputs_for_module(m)
+        self.total_structures_before = total_structs
 
         base_state = PrunerUtils.snapshot_state_dict(backbone)
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0 = PrunerUtils.count_nonzero_params(backbone)
+
+        history: List[Tuple[float, float, int]] = [(0.0, Q0, nonzero0)]
 
         if self.verbose:
             print(
@@ -114,19 +157,30 @@ class StructuredPruner:
             )
 
         if total_structs == 0:
-            label = "SP-RAND(p≈0.00%, base)"
-            meta = {
-                "n_label": 0.0,
-                "history": [(0.0, Q0, nonzero0)],
-                "total_structures_before": 0,
-                "total_structures_after": 0,
-                "best_seed": None,
-            }
-            return base_state, Q0, t0, nonzero0, label, meta
+            if self.verbose:
+                print("[SP-RAND] Keine aktiven Strukturen im Ausgangszustand.")
+            backbone.load_state_dict(base_state)
+
+            self.last_state = base_state
+            self.last_Q = Q0
+            self.last_t = t0
+            self.last_nonzero = nonzero0
+            self.last_label = "SP-RAND(p≈0.00%, base)"
+
+            self.history = history
+            self.total_structures_after = 0
+            self.pruned_structs = 0
+            self.pct_pruned_structs = 0.0
+            self.pct_pruned_total = 0.0
+            self.best_seed = None
+            self.seeds_tried = []
+            self.interval_width_pct = float(interval_width_pct)
+            self.num_seeds = 0
+            self.accepted_intervals = []
+            self.seeds_from_outside = seeds is not None
+            return
 
         total_params_before: int = sum(p.numel() for p in backbone.parameters())
-
-        history: List[Tuple[float, float, int]] = [(0.0, Q0, nonzero0)]
 
         best_state: dict = base_state
         best_Q: float = Q0
@@ -135,17 +189,28 @@ class StructuredPruner:
         best_seed: Optional[int] = None
         best_nonzero: int = nonzero0
 
-        seeds: List[int] = [
-            int(torch.randint(0, 2**31 - 1, (1,)).item())
-            for _ in range(max(1, self.num_seeds))
-        ]
+        if seeds is None or len(seeds) == 0:
+            seeds_list: List[int] = [
+                int(torch.randint(0, 2**31 - 1, (1,)).item())
+                for _ in range(5)
+            ]
+            seeds_from_outside = False
+        else:
+            seeds_list = [int(s) for s in seeds]
+            seeds_from_outside = True
 
-        interval_width_pct: float = float(self.interval_width_pct)
-        num_intervals: int = max(1, int(round(100.0 / interval_width_pct)))
+        self.interval_width_pct = float(interval_width_pct)
+        self.num_seeds = len(seeds_list)
+        self.seeds_from_outside = seeds_from_outside
+
+        num_intervals: int = max(1, int(round(100.0 / float(interval_width_pct))))
 
         any_seed_worked = False
+        accepted_intervals_for_best_seed: List[Tuple[float, float]] = []
+        seeds_tried: List[int] = []
 
-        for seed in seeds:
+        for seed in seeds_list:
+            seeds_tried.append(seed)
             if self.verbose:
                 print(f"[SP-RAND] Versuche Seed={seed}")
 
@@ -161,17 +226,20 @@ class StructuredPruner:
             gen.manual_seed(seed)
             perm = torch.randperm(N, generator=gen)
 
-            seed_best_state: Optional[dict] = None
-            seed_best_Q: float = float("-inf")
-            seed_best_t: float = 0.0
-            seed_best_pct: float = 0.0
-            seed_best_nonzero: int = float("inf")
+            accepted_mask = torch.zeros(N, dtype=torch.bool)
+            accepted_intervals_for_seed: List[Tuple[float, float]] = []
+
+            last_good_state_for_seed: dict = base_state
+            last_good_Q_for_seed: float = Q0
+            last_good_t_for_seed: float = t0
+            last_good_pct_for_seed: float = 0.0
+            last_good_nonzero_for_seed: int = nonzero0
 
             for interval_idx in range(1, num_intervals + 1):
-                end_pct: float = interval_width_pct * interval_idx
+                end_pct: float = float(interval_width_pct) * interval_idx
                 if end_pct > 100.0:
                     end_pct = 100.0
-                start_pct: float = max(0.0, end_pct - interval_width_pct)
+                start_pct: float = max(0.0, end_pct - float(interval_width_pct))
 
                 if end_pct <= 0.0 or start_pct >= 100.0:
                     continue
@@ -185,13 +253,21 @@ class StructuredPruner:
                     continue
 
                 chosen_indices: torch.Tensor = perm[k_start:k_end]
-                k_structs: int = int(chosen_indices.numel())
+                if chosen_indices.numel() <= 0:
+                    continue
+
+                candidate_mask = accepted_mask.clone()
+                candidate_mask[chosen_indices] = True
+
+                candidate_zero_indices: torch.Tensor = candidate_mask.nonzero(
+                    as_tuple=False
+                ).view(-1)
+                k_structs: int = int(candidate_zero_indices.numel())
                 if k_structs <= 0:
                     continue
 
                 backbone.load_state_dict(base_state)
-
-                zeroed = self._zero_structures(active_structs, chosen_indices)
+                _ = self._zero_structures(active_structs, candidate_zero_indices)
 
                 Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
                 nonzero = PrunerUtils.count_nonzero_params(backbone)
@@ -210,38 +286,41 @@ class StructuredPruner:
                     )
 
                 if Qn >= qt_abs:
-                    better_for_seed = False
-                    if Qn > seed_best_Q:
-                        better_for_seed = True
-                    elif Qn == seed_best_Q and nonzero < seed_best_nonzero:
-                        better_for_seed = True
+                    accepted_mask = candidate_mask
+                    accepted_intervals_for_seed.append(
+                        (float(start_pct), float(end_pct))
+                    )
+                    last_good_state_for_seed = PrunerUtils.snapshot_state_dict(backbone)
+                    last_good_Q_for_seed = Qn
+                    last_good_t_for_seed = dt
+                    last_good_pct_for_seed = end_pct
+                    last_good_nonzero_for_seed = nonzero
 
-                    if better_for_seed:
-                        seed_best_state = PrunerUtils.snapshot_state_dict(backbone)
-                        seed_best_Q = Qn
-                        seed_best_t = dt
-                        seed_best_pct = end_pct
-                        seed_best_nonzero = nonzero
-
-            if seed_best_state is not None:
+            if accepted_mask.any():
                 any_seed_worked = True
 
-                best_state = seed_best_state
-                best_Q = seed_best_Q
-                best_t = seed_best_t
-                best_pct = seed_best_pct
-                best_seed = seed
-                best_nonzero = seed_best_nonzero
+                best_state = last_good_state_for_seed
+                best_Q = last_good_Q_for_seed
+                best_t = last_good_t_for_seed
+                best_pct = last_good_pct_for_seed
+                best_seed = int(seed)
+                best_nonzero = last_good_nonzero_for_seed
+                accepted_intervals_for_best_seed = accepted_intervals_for_seed
 
                 if self.verbose:
                     print(
-                        f"[SP-RAND] Seed={seed} liefert besten Kandidaten: "
-                        f"p = {best_pct:.3f}%, Q={best_Q:.4f}, nonzero={best_nonzero}. "
+                        f"[SP-RAND] Seed={seed} liefert finalen Kandidaten: "
+                        f"max_interval_end={best_pct:.3f}%, Q={best_Q:.4f}, "
+                        f"nonzero={best_nonzero}. "
                         f"Weitere Seeds werden nicht mehr getestet."
                     )
                 break
+            else:
+                if self.verbose:
+                    print(
+                        f"[SP-RAND] Seed={seed} hat keine Intervalle mit Q >= QT_abs geliefert."
+                    )
 
-        # finalen Zustand laden (kann Basiszustand sein, falls kein Seed funktioniert)
         backbone.load_state_dict(best_state)
 
         nonzero_final: int = PrunerUtils.count_nonzero_params(backbone)
@@ -250,7 +329,11 @@ class StructuredPruner:
         for m in modules_final:
             total_structs_after += self._remaining_active_outputs_for_module(m)
 
+        self.total_structures_after = total_structs_after
+
         pruned_structs: int = total_structs - total_structs_after
+        self.pruned_structs = pruned_structs
+
         if total_structs > 0:
             pct_pruned_structs: float = 100.0 * pruned_structs / total_structs
         else:
@@ -260,9 +343,12 @@ class StructuredPruner:
         else:
             pct_pruned_total = 0.0
 
+        self.pct_pruned_structs = pct_pruned_structs
+        self.pct_pruned_total = pct_pruned_total
+
         if not any_seed_worked and self.verbose:
             print(
-                "[SP-RAND] Kein Seed konnte irgendein Intervall mit Q >= QT_abs erreichen. "
+                "[SP-RAND] Kein Seed konnte irgendein Intervall-Set mit Q >= QT_abs erreichen. "
                 "Basiszustand bleibt erhalten."
             )
 
@@ -274,13 +360,28 @@ class StructuredPruner:
             )
 
         label = f"SP-RAND(p≈{best_pct:.2f}%, seed={best_seed})"
-        meta: Dict[str, Any] = {
-            "n_label": float(best_pct),
-            "history": history,
-            "total_structures_before": total_structs,
-            "total_structures_after": total_structs_after,
-            "best_seed": best_seed,
-            "seeds_tried": [int(s) for s in seeds],
-        }
 
-        return best_state, best_Q, best_t, nonzero_final, label, meta
+        self.last_state = best_state
+        self.last_Q = best_Q
+        self.last_t = best_t
+        self.last_nonzero = nonzero_final
+        self.last_label = label
+
+        self.history = history
+        self.best_seed = best_seed
+        self.seeds_tried = [int(s) for s in seeds_tried]
+        self.accepted_intervals = accepted_intervals_for_best_seed
+
+    def to_runner_step_dict(self, step_index: int) -> Dict[str, Any]:
+        intervals = [
+            f"{int(start)}-{int(end)}"
+            for (start, end) in self.accepted_intervals
+        ]
+
+        return {
+            "step": step_index,
+            "kind": "sp",
+            "mode": "sp_rand",
+            "seed": self.best_seed,
+            "intervals": intervals,
+        }

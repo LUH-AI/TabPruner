@@ -18,6 +18,100 @@ class UnstructuredPruner:
     def __init__(self, verbose: bool = True) -> None:
         self.verbose: bool = verbose
 
+        self.last_run_mode: Optional[UPMode] = None
+        self.last_state: Optional[dict] = None
+        self.last_Q: Optional[float] = None
+        self.last_t: Optional[float] = None
+        self.last_nonzero: Optional[int] = None
+        self.last_label: Optional[str] = None
+
+        self.history: List[Tuple[float, float, int]] = []
+        self.prunable_before: Optional[int] = None
+        self.prunable_after: Optional[int] = None
+        self.pruned_prunable: Optional[int] = None
+        self.pct_pruned_prunable: Optional[float] = None
+        self.pct_pruned_total: Optional[float] = None
+
+        self.step_pct: Optional[float] = None
+        self.max_steps: Optional[int] = None
+        self.effective_steps: Optional[int] = None
+
+        self.best_seed: Optional[int] = None
+        self.seeds_tried: List[int] = []
+        self.candidate_pcts: List[float] = []
+        self.best_pct: Optional[float] = None
+
+        self.interval_width_start_pct: Optional[float] = None
+        self.interval_width_final_pct: Optional[float] = None
+
+        self.accepted_intervals: List[Tuple[float, float]] = []
+
+    def _reset_last_run(self) -> None:
+        self.last_run_mode = None
+        self.last_state = None
+        self.last_Q = None
+        self.last_t = None
+        self.last_nonzero = None
+        self.last_label = None
+
+        self.history = []
+        self.prunable_before = None
+        self.prunable_after = None
+        self.pruned_prunable = None
+        self.pct_pruned_prunable = None
+        self.pct_pruned_total = None
+
+        self.step_pct = None
+        self.max_steps = None
+        self.effective_steps = None
+
+        self.best_seed = None
+        self.seeds_tried = []
+        self.candidate_pcts = []
+        self.best_pct = None
+
+        self.interval_width_start_pct = None
+        self.interval_width_final_pct = None
+        self.accepted_intervals = []
+
+    def _last_mode_str(self) -> Optional[str]:
+        if self.last_run_mode is None:
+            return None
+        if self.last_run_mode == UPMode.L1:
+            return "l1"
+        if self.last_run_mode == UPMode.RANDOM_FIXED:
+            return "random_fixed"
+        if self.last_run_mode == UPMode.RANDOM_INTERVALS:
+            return "random_intervals"
+        return None
+
+
+    def to_runner_step_dict(self, step_index: int) -> Dict[str, Any]:
+        mode = self._last_mode_str() or "unknown"
+
+        seed: Optional[int] = self.best_seed
+        intervals: List[str] = []
+
+        if mode == "random_intervals":
+            intervals = [
+                f"{int(start)}-{int(end)}"
+                for (start, end) in self.accepted_intervals
+            ]
+        elif mode == "random_fixed":
+            if self.best_pct is not None:
+                intervals = [f"0-{self.best_pct:.3f}"]
+        elif mode == "l1":
+            seed = None
+            intervals = []
+
+        return {
+            "step": step_index,
+            "kind": "up",
+            "mode": mode,
+            "seed": seed,
+            "intervals": intervals,
+        }
+
     def prune_l1(
         self,
         ctx: TabPFNContext,
@@ -27,7 +121,12 @@ class UnstructuredPruner:
         *,
         step_pct: float,
         max_steps: int,
-    ) -> Tuple[dict, float, float, int, str, Dict[str, Any]]:
+    ) -> None:
+        self._reset_last_run()
+        self.last_run_mode = UPMode.L1
+        self.step_pct = float(step_pct)
+        self.max_steps = int(max_steps)
+
         clf: "TabPFNClassifier" = ctx.clf
         backbone: nn.Module = PrunerUtils.find_backbone_in_classifier(clf)
         base_state: dict = PrunerUtils.snapshot_state_dict(backbone)
@@ -35,9 +134,12 @@ class UnstructuredPruner:
         total_params_before: int = sum(p.numel() for p in backbone.parameters())
         params_to_prune_init: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
         prunable_before: int = PrunerUtils.remaining_active_weights(params_to_prune_init)
+        self.prunable_before = prunable_before
 
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0: int = PrunerUtils.count_nonzero_params(backbone)
+        self.history.append((0.0, Q0, nonzero0))
+
         if self.verbose:
             print(
                 f"[UP-REL|L1] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
@@ -48,7 +150,6 @@ class UnstructuredPruner:
         best_Q: float = Q0
         best_t: float = t0
         best_step_label: float = 0.0
-        history: List[Tuple[float, float, int]] = [(0.0, Q0, nonzero0)]
 
         step_idx: int = 1
         last_good_state: dict = base_state
@@ -78,7 +179,7 @@ class UnstructuredPruner:
             Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
             nonzero: int = PrunerUtils.count_nonzero_params(backbone)
             label_pct: float = step_idx * step_pct
-            history.append((label_pct, Qn, nonzero))
+            self.history.append((label_pct, Qn, nonzero))
 
             if self.verbose:
                 print(
@@ -102,39 +203,53 @@ class UnstructuredPruner:
         backbone.load_state_dict(last_good_state)
 
         nonzero_final: int = PrunerUtils.count_nonzero_params(backbone)
-        prunable_after: int = PrunerUtils.remaining_active_weights(
-            PrunerUtils.collect_prunable_params(backbone)
-        )
+        self.last_state = last_good_state
+        self.last_Q = best_Q
+        self.last_t = best_t
+        self.last_nonzero = nonzero_final
+
+        params_to_prune_final: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
+        prunable_after: int = PrunerUtils.remaining_active_weights(params_to_prune_final)
+        self.prunable_after = prunable_after
+
         pruned_prunable: int = prunable_before - prunable_after
+        self.pruned_prunable = pruned_prunable
+
         if prunable_before > 0:
-            pct_pruned_prunable: float = 100.0 * pruned_prunable / prunable_before
+            self.pct_pruned_prunable = 100.0 * pruned_prunable / prunable_before
         else:
-            pct_pruned_prunable = 0.0
+            self.pct_pruned_prunable = 0.0
+
         if total_params_before > 0:
-            pct_pruned_total: float = 100.0 * pruned_prunable / total_params_before
+            self.pct_pruned_total = 100.0 * pruned_prunable / total_params_before
         else:
-            pct_pruned_total = 0.0
+            self.pct_pruned_total = 0.0
 
         if self.verbose:
             print(
                 f"[UP-REL|L1] Zwischenstand: geprunte prunable-Parameter="
                 f"{pruned_prunable} von {prunable_before} "
-                f"({pct_pruned_prunable:.2f}% der prunebaren, "
-                f"{pct_pruned_total:.2f}% aller Parameter)"
+                f"({self.pct_pruned_prunable:.2f}% der prunebaren, "
+                f"{self.pct_pruned_total:.2f}% aller Parameter)"
             )
 
+        effective_steps = int(best_step_label / step_pct) if step_pct > 0 else 0
+        self.effective_steps = effective_steps
+
         step_tag: str = (
-            f"UP-L1({step_pct:.0f}% vom Rest ×≈{best_step_label / step_pct:.0f})"
+            f"UP-L1({step_pct:.0f}% vom Rest ×≈{effective_steps:.0f})"
             if step_pct > 0
             else "UP-L1"
         )
-        meta: Dict[str, Any] = {
-            "n_label": float(best_step_label),
-            "history": history,
-            "mode": UPMode.L1.value,
-        }
+        self.last_label = step_tag
 
-        return last_good_state, best_Q, best_t, nonzero_final, step_tag, meta
+        self.best_seed = None
+        self.seeds_tried = []
+        self.candidate_pcts = []
+        self.best_pct = None
+        self.interval_width_start_pct = None
+        self.interval_width_final_pct = None
+        self.accepted_intervals = []
 
     def prune_random_fixed(
         self,
@@ -144,10 +259,15 @@ class UnstructuredPruner:
         average: str,
         seeds: Sequence[int],
         candidate_pcts: Sequence[float],
-    ) -> Tuple[dict, float, float, int, str, Dict[str, Any]]:
+    ) -> None:
+        self._reset_last_run()
+        self.last_run_mode = UPMode.RANDOM_FIXED
 
         if not seeds:
             raise ValueError("Random-Pruning erfordert eine nicht-leere Liste von Seeds.")
+
+        self.seeds_tried = [int(s) for s in seeds]
+        self.candidate_pcts = [float(p) for p in candidate_pcts]
 
         clf = ctx.clf
         backbone: nn.Module = PrunerUtils.find_backbone_in_classifier(clf)
@@ -156,9 +276,12 @@ class UnstructuredPruner:
         total_params_before: int = sum(p.numel() for p in backbone.parameters())
         params_to_prune_init: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
         prunable_before: int = PrunerUtils.remaining_active_weights(params_to_prune_init)
+        self.prunable_before = prunable_before
 
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0: int = PrunerUtils.count_nonzero_params(backbone)
+        self.history.append((0.0, Q0, nonzero0))
+
         if self.verbose:
             print(
                 f"[UP-RAND] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
@@ -172,8 +295,6 @@ class UnstructuredPruner:
         best_pct: float = 0.0
         best_seed: Optional[int] = None
         best_nonzero: int = nonzero0
-
-        history: List[Tuple[float, float, int]] = [(0.0, Q0, nonzero0)]
 
         any_seed_worked = False
 
@@ -212,7 +333,7 @@ class UnstructuredPruner:
 
                 Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
                 nonzero: int = PrunerUtils.count_nonzero_params(backbone)
-                history.append((pct, Qn, nonzero))
+                self.history.append((float(pct), Qn, nonzero))
 
                 if self.verbose:
                     prunable_now: int = PrunerUtils.remaining_active_weights(
@@ -235,7 +356,7 @@ class UnstructuredPruner:
                         seed_best_state = PrunerUtils.snapshot_state_dict(backbone)
                         seed_best_Q = Qn
                         seed_best_t = dt
-                        seed_best_pct = pct
+                        seed_best_pct = float(pct)
                         seed_best_nonzero = nonzero
 
             if seed_best_state is not None:
@@ -263,18 +384,27 @@ class UnstructuredPruner:
         backbone.load_state_dict(best_state)
 
         nonzero_final: int = PrunerUtils.count_nonzero_params(backbone)
-        prunable_after: int = PrunerUtils.remaining_active_weights(
-            PrunerUtils.collect_prunable_params(backbone)
-        )
+        self.last_state = best_state
+        self.last_Q = best_Q
+        self.last_t = best_t
+        self.last_nonzero = nonzero_final
+
+        params_to_prune_final: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
+        prunable_after: int = PrunerUtils.remaining_active_weights(params_to_prune_final)
+        self.prunable_after = prunable_after
+
         pruned_prunable: int = prunable_before - prunable_after
+        self.pruned_prunable = pruned_prunable
+
         if prunable_before > 0:
-            pct_pruned_prunable: float = 100.0 * pruned_prunable / prunable_before
+            self.pct_pruned_prunable = 100.0 * pruned_prunable / prunable_before
         else:
-            pct_pruned_prunable = 0.0
+            self.pct_pruned_prunable = 0.0
+
         if total_params_before > 0:
-            pct_pruned_total: float = 100.0 * pruned_prunable / total_params_before
+            self.pct_pruned_total = 100.0 * pruned_prunable / total_params_before
         else:
-            pct_pruned_total = 0.0
+            self.pct_pruned_total = 0.0
 
         if not any_seed_worked and self.verbose:
             print(
@@ -286,20 +416,18 @@ class UnstructuredPruner:
             print(
                 f"[UP-RAND] Zwischenstand: geprunte prunable-Parameter="
                 f"{pruned_prunable} von {prunable_before} "
-                f"({pct_pruned_prunable:.2f}% der prunebaren, "
-                f"{pct_pruned_total:.2f}% aller Parameter)"
+                f"({self.pct_pruned_prunable:.2f}% der prunebaren, "
+                f"{self.pct_pruned_total:.2f}% aller Parameter)"
             )
 
         step_tag: str = f"UP-RAND(p≈{best_pct:.3f}%, seed={best_seed})"
-        meta: Dict[str, Any] = {
-            "n_label": float(best_pct),
-            "history": history,
-            "mode": UPMode.RANDOM_FIXED.value,
-            "best_seed": best_seed,
-            "seeds_tried": [int(s) for s in seeds],
-        }
+        self.last_label = step_tag
+        self.best_seed = best_seed
+        self.best_pct = best_pct
 
-        return best_state, best_Q, best_t, nonzero_final, step_tag, meta
+        self.interval_width_start_pct = None
+        self.interval_width_final_pct = None
+        self.accepted_intervals = []
 
     def prune_random_intervals(
         self,
@@ -309,7 +437,10 @@ class UnstructuredPruner:
         average: str,
         seeds: Sequence[int],
         step_pct: float,
-    ) -> Tuple[dict, float, float, int, str, Dict[str, Any]]:
+    ) -> None:
+        self._reset_last_run()
+        self.last_run_mode = UPMode.RANDOM_INTERVALS
+        self.interval_width_start_pct = float(step_pct)
 
         if not seeds:
             raise ValueError("Random-Pruning erfordert eine nicht-leere Liste von Seeds.")
@@ -324,9 +455,12 @@ class UnstructuredPruner:
         total_params_before: int = sum(p.numel() for p in backbone.parameters())
         params_to_prune_init: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
         prunable_before: int = PrunerUtils.remaining_active_weights(params_to_prune_init)
+        self.prunable_before = prunable_before
 
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0: int = PrunerUtils.count_nonzero_params(backbone)
+        self.history.append((0.0, Q0, nonzero0))
+
         if self.verbose:
             print(
                 f"[UP-RAND-INT] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
@@ -341,8 +475,6 @@ class UnstructuredPruner:
         best_seed: Optional[int] = None
         best_nonzero: int = nonzero0
 
-        history: List[Tuple[float, float, int]] = [(0.0, Q0, nonzero0)]
-
         any_seed_worked = False
 
         interval_width_pct: float = float(step_pct)
@@ -350,6 +482,9 @@ class UnstructuredPruner:
 
         seed_idx: int = 0
         num_seeds: int = len(seeds)
+
+        accepted_intervals_for_best_seed: List[Tuple[float, float]] = []
+        self.seeds_tried = [int(s) for s in seeds]
 
         while seed_idx < num_seeds and not any_seed_worked:
             num_intervals: int = int(round(100.0 / interval_width_pct))
@@ -368,12 +503,6 @@ class UnstructuredPruner:
 
                 if self.verbose:
                     print(f"[UP-RAND-INT] Versuche Seed={seed}")
-
-                seed_best_state: Optional[dict] = None
-                seed_best_Q: float = float("-inf")
-                seed_best_t: float = 0.0
-                seed_best_pct: float = 0.0
-                seed_best_nonzero: int = float("inf")
 
                 backbone.load_state_dict(base_state)
                 params_to_prune_base = PrunerUtils.collect_prunable_params(backbone)
@@ -410,6 +539,15 @@ class UnstructuredPruner:
                 gen.manual_seed(seed)
                 perm = active_indices[torch.randperm(num_active, generator=gen)]
 
+                accepted_global = torch.zeros(total_elems, dtype=torch.bool)
+                accepted_intervals_for_seed: List[Tuple[float, float]] = []
+
+                last_good_state_for_seed: dict = base_state
+                last_good_Q_for_seed: float = Q0
+                last_good_t_for_seed: float = t0
+                last_good_pct_for_seed: float = 0.0
+                last_good_nonzero_for_seed: int = nonzero0
+
                 for interval_idx in range(1, num_intervals + 1):
                     end_pct: float = interval_width_pct * interval_idx
                     if end_pct > 100.0:
@@ -432,29 +570,28 @@ class UnstructuredPruner:
                     if k_interval <= 0:
                         continue
 
-                    backbone.load_state_dict(base_state)
-                    params_to_prune = PrunerUtils.collect_prunable_params(backbone)
+                    candidate_mask_global = accepted_global.clone()
+                    candidate_mask_global[chosen_global] = True
 
+                    backbone.load_state_dict(base_state)
                     offset = 0
                     with torch.no_grad():
-                        for (module, name), n_elements in zip(params_to_prune, numels_per_param):
+                        for (module, name), n_elements in zip(params_to_prune_base, numels_per_param):
                             weight = getattr(module, name)
                             end = offset + n_elements
 
-                            mask_local: torch.Tensor = (
-                                (chosen_global >= offset) & (chosen_global < end)
-                            )
-                            if mask_local.any():
-                                idx_local: torch.Tensor = chosen_global[mask_local] - offset
+                            slice_mask: torch.Tensor = candidate_mask_global[offset:end]
+                            if slice_mask.any():
+                                idx_local: torch.Tensor = slice_mask.nonzero(as_tuple=False).view(-1)
                                 weight_flat: torch.Tensor = weight.data.view(-1)
                                 idx_local_device: torch.Tensor = idx_local.to(weight_flat.device)
                                 weight_flat[idx_local_device] = 0.0
 
                             offset = end
-                    
+
                     Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
                     nonzero: int = PrunerUtils.count_nonzero_params(backbone)
-                    history.append((end_pct, Qn, nonzero))
+                    self.history.append((end_pct, Qn, nonzero))
 
                     if self.verbose:
                         prunable_now: int = PrunerUtils.remaining_active_weights(
@@ -467,41 +604,36 @@ class UnstructuredPruner:
                         )
 
                     if Qn >= qt_abs:
-                        better_for_seed = False
-                        if Qn > seed_best_Q:
-                            better_for_seed = True
-                        elif Qn == seed_best_Q and nonzero < seed_best_nonzero:
-                            better_for_seed = True
+                        accepted_global = candidate_mask_global
+                        accepted_intervals_for_seed.append((float(start_pct), float(end_pct)))
+                        last_good_state_for_seed = PrunerUtils.snapshot_state_dict(backbone)
+                        last_good_Q_for_seed = Qn
+                        last_good_t_for_seed = dt
+                        last_good_pct_for_seed = end_pct
+                        last_good_nonzero_for_seed = nonzero
 
-                        if better_for_seed:
-                            seed_best_state = PrunerUtils.snapshot_state_dict(backbone)
-                            seed_best_Q = Qn
-                            seed_best_t = dt
-                            seed_best_pct = end_pct
-                            seed_best_nonzero = nonzero
-
-                if seed_best_state is not None:
+                if accepted_global.any():
                     any_seed_worked = True
 
-                    best_state = seed_best_state
-                    best_Q = seed_best_Q
-                    best_t = seed_best_t
-                    best_pct = seed_best_pct
+                    best_state = last_good_state_for_seed
+                    best_Q = last_good_Q_for_seed
+                    best_t = last_good_t_for_seed
+                    best_pct = last_good_pct_for_seed
                     best_seed = seed
-                    best_nonzero = seed_best_nonzero
+                    best_nonzero = last_good_nonzero_for_seed
+                    accepted_intervals_for_best_seed = accepted_intervals_for_seed
 
                     if self.verbose:
                         print(
-                            f"[UP-RAND-INT] Seed={seed} liefert besten Kandidaten: "
-                            f"interval_end={best_pct:.3f}%, Q={best_Q:.4f}, nonzero={best_nonzero}."
-                        )
-                        print(
-                            f"[UP-RAND-INT] Weitere Seeds werden nicht mehr getestet."
+                            f"[UP-RAND-INT] Seed={seed} liefert finalen Kandidaten: "
+                            f"max_interval_end={best_pct:.3f}%, Q={best_Q:.4f}, "
+                            f"nonzero={best_nonzero}. "
+                            f"Weitere Seeds werden nicht mehr getestet."
                         )
                 else:
                     if self.verbose:
                         print(
-                            f"[UP-RAND-INT] Seed={seed} hat kein Intervall mit Q >= QT_abs gefunden."
+                            f"[UP-RAND-INT] Seed={seed} hat keine Intervalle mit Q >= QT_abs geliefert."
                         )
 
             if any_seed_worked:
@@ -527,22 +659,31 @@ class UnstructuredPruner:
         backbone.load_state_dict(best_state)
 
         nonzero_final: int = PrunerUtils.count_nonzero_params(backbone)
-        prunable_after: int = PrunerUtils.remaining_active_weights(
-            PrunerUtils.collect_prunable_params(backbone)
-        )
+        self.last_state = best_state
+        self.last_Q = best_Q
+        self.last_t = best_t
+        self.last_nonzero = nonzero_final
+
+        params_to_prune_final: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
+        prunable_after: int = PrunerUtils.remaining_active_weights(params_to_prune_final)
+        self.prunable_after = prunable_after
+
         pruned_prunable: int = prunable_before - prunable_after
+        self.pruned_prunable = pruned_prunable
+
         if prunable_before > 0:
-            pct_pruned_prunable: float = 100.0 * pruned_prunable / prunable_before
+            self.pct_pruned_prunable = 100.0 * pruned_prunable / prunable_before
         else:
-            pct_pruned_prunable = 0.0
+            self.pct_pruned_prunable = 0.0
+
         if total_params_before > 0:
-            pct_pruned_total: float = 100.0 * pruned_prunable / total_params_before
+            self.pct_pruned_total = 100.0 * pruned_prunable / total_params_before
         else:
-            pct_pruned_total = 0.0
+            self.pct_pruned_total = 0.0
 
         if not any_seed_worked and self.verbose:
             print(
-                "[UP-RAND-INT] Kein Seed konnte irgendein Intervall mit Q >= QT_abs erreichen. "
+                "[UP-RAND-INT] Kein Seed konnte ein Intervall-Set mit Q >= QT_abs erreichen. "
                 "Basiszustand bleibt erhalten."
             )
 
@@ -550,17 +691,13 @@ class UnstructuredPruner:
             print(
                 f"[UP-RAND-INT] Zwischenstand: geprunte prunable-Parameter="
                 f"{pruned_prunable} von {prunable_before} "
-                f"({pct_pruned_prunable:.2f}% der prunebaren, "
-                f"{pct_pruned_total:.2f}% aller Parameter)"
+                f"({self.pct_pruned_prunable:.2f}% der prunebaren, "
+                f"{self.pct_pruned_total:.2f}% aller Parameter)"
             )
 
         step_tag: str = f"UP-RAND-INT(width≈{interval_width_pct:.3f}%, seed={best_seed})"
-        meta: Dict[str, Any] = {
-            "n_label": float(best_pct),
-            "history": history,
-            "mode": UPMode.RANDOM_INTERVALS.value,
-            "best_seed": best_seed,
-            "seeds_tried": [int(s) for s in seeds],
-        }
-
-        return best_state, best_Q, best_t, nonzero_final, step_tag, meta
+        self.last_label = step_tag
+        self.interval_width_final_pct = float(interval_width_pct)
+        self.best_seed = best_seed
+        self.best_pct = best_pct
+        self.accepted_intervals = accepted_intervals_for_best_seed

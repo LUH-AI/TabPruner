@@ -4,13 +4,14 @@ import io
 import os
 import sys
 import time
+import json
 from dataclasses import asdict
 from datetime import datetime
+
 import torch
 
 from cli_config import parse_args_to_config, RunConfig
 from tabpfn_runtime import init_tabpfn, compute_quality, TabPFNContext, QualityResult
-from transformer_pruning import prune_transformer_blocks
 from pruner_pipeline import PrunerPipeline
 
 
@@ -48,6 +49,16 @@ def main() -> None:
         print("=== TabPFN Pruning Run ===")
         print(f"Timestamp: {timestamp}")
         print(f"Log-Datei: {log_path}")
+
+        if cfg.runner is not None:
+            print(f"Runner-JSON: {cfg.runner}")
+            if cfg.has_explicit_pipeline:
+                print("Modus: Runner (explizite Pipeline / pruned_transformer_blocks aktiv)")
+            else:
+                print("Modus: Runner (keine explizite Pipeline, nur Parameter aus JSON)")
+        else:
+            print("Modus: CLI-Parameter (kein Runner)")
+
         print("RunConfig:")
         for k, v in asdict(cfg).items():
             print(f"  {k} = {v}")
@@ -79,20 +90,6 @@ def main() -> None:
             f"t_infer_base={base_time:.3f}s"
         )
 
-        report = prune_transformer_blocks(
-            ctx=ctx,
-            qt_abs=qt_abs,
-            metric=cfg.metric,
-            average=cfg.qt_avg,
-            verbose=True,
-        )
-        print(
-            f"Entfernte Blöcke: {report.removed_indices} / {report.block_count} | "
-            f"final {report.metric_name.upper()}={report.final_metric_value:.4f} | "
-            f"t_infer_pruned={report.infer_time_s:.3f}s | "
-            f"nonzero_params={report.nonzero_params}"
-        )
-
         pipeline_runner: PrunerPipeline = PrunerPipeline(cfg=cfg)
 
         pipeline = pipeline_runner.run(
@@ -105,24 +102,51 @@ def main() -> None:
             verbose=True,
         )
 
+        if pipeline.transformer_pruner is not None:
+            tb = pipeline.transformer_pruner
+            removed = getattr(tb, "removed_indices", None)
+            block_count = getattr(tb, "block_count", None)
+            print("\nTransformer-Block-Pruning:")
+            print(f"  entfernte Blöcke: {removed} / {block_count}")
+
         print(f"\nPipeline beendet nach {pipeline.iterations} Iterationen.")
-        print("Pfad:", " -> ".join(pipeline.path))
+        print("Pfad:", " -> ".join(pipeline.path) + "\n")
         print(
             f"Final {base.metric_name.upper()}={pipeline.final_Q:.4f} | "
             f"t_infer_final={pipeline.final_infer_time_s:.3f}s"
         )
 
-        for i, cp in enumerate(pipeline.checkpoints):
+        base_nonzero = pipeline.checkpoints[0]["nonzero"]
+
+        if cfg.runner is None:
+            runner_info = pipeline_runner.get_runner_json()
+            runner_filename = f"runner_config_{timestamp}.json"
+            with open(runner_filename, "w", encoding="utf-8") as f:
+                json.dump(runner_info, f, indent=2)
+            print(f"Runner-JSON gespeichert: {runner_filename}")
+
+        for i, cp in enumerate(pipeline.checkpoints, start=1):
+            nonzero_cp = cp["nonzero"]
+            if base_nonzero > 0:
+                pct_pruned = 100.0 * (base_nonzero - nonzero_cp) / base_nonzero
+            else:
+                pct_pruned = 0.0
+
+            quality_pct = cp["Q"] * 100.0
+
             fname: str = (
-                f"checkpoint_{i}_"
-                f"{cp['label'].replace('(', '').replace(')', '').replace(' ', '_')}.pt"
+                f"checkpoint{i}_"
+                f"ParameterPruned={pct_pruned:.2f}_"
+                f"Quality={quality_pct:.2f}.pt"
             )
+
             torch.save(cp["state"], fname)
             print(
                 f"Checkpoint gespeichert: {fname} | "
-                f"{base.metric_name.upper()}={cp['Q']:.4f} | "
+                f"{base.metric_name.upper()}={cp['Q']:.4f} "
+                f"({quality_pct:.2f}%) | "
                 f"t_infer={cp['t_infer']:.3f}s | "
-                f"nonzero={cp['nonzero']}"
+                f"nonzero={nonzero_cp}"
             )
 
         torch.save(pipeline.final_state, "pruned_tab_pfn_final.pt")
