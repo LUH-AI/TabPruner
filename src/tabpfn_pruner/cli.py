@@ -18,6 +18,7 @@ from tabpfn_runtime import (
     QualityResult,
 )
 from pruner_pipeline import PipelineResult, PrunerPipeline
+from pruner_utils import PrunerUtils  # NEU
 
 
 class Tee(io.TextIOBase):
@@ -92,6 +93,11 @@ def main() -> None:
             verbose=True,
         )
 
+        backbone_initial = PrunerUtils.find_backbone_in_classifier(ctx.clf)
+        base_nonzero_all = PrunerUtils.count_nonzero_params(backbone_initial)
+        print(f"Ausgangszustand: nonzero_total={base_nonzero_all}")
+        print("=" * 60)
+
         t0: float = time.perf_counter()
         base: QualityResult = compute_quality(
             ctx,
@@ -133,7 +139,7 @@ def main() -> None:
             f"t_infer_final={pipeline.final_infer_time_s:.3f}s"
         )
 
-        base_nonzero = pipeline.checkpoints[0]["nonzero"]
+        base_nonzero = base_nonzero_all
 
         if cfg.runner is None:
             runner_info = pipeline_runner.get_runner_json()
