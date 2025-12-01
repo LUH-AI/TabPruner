@@ -11,8 +11,13 @@ from datetime import datetime
 import torch
 
 from cli_config import parse_args_to_config, RunConfig
-from tabpfn_runtime import init_tabpfn, compute_quality, TabPFNContext, QualityResult
-from pruner_pipeline import PrunerPipeline
+from tabpfn_runtime import (
+    init_tabpfn,
+    compute_quality,
+    TabPFNContext,
+    QualityResult,
+)
+from pruner_pipeline import PipelineResult, PrunerPipeline
 
 
 class Tee(io.TextIOBase):
@@ -34,10 +39,18 @@ class Tee(io.TextIOBase):
 def main() -> None:
     cfg: RunConfig = parse_args_to_config()
 
-    os.makedirs("log", exist_ok=True)
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+    base_dir = os.path.join(project_root, "runs")
+    os.makedirs(base_dir, exist_ok=True)
+
     timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
+    run_dir_name = f"run_{timestamp}"
+    run_dir = os.path.join(base_dir, run_dir_name)
+    os.makedirs(run_dir, exist_ok=True)
+
     log_filename = f"tabpfn_prune_log_{timestamp}.txt"
-    log_path = os.path.join("log", log_filename)
+    log_path = os.path.join(run_dir, log_filename)
 
     original_stdout = sys.stdout
     original_stderr = sys.stderr
@@ -48,14 +61,19 @@ def main() -> None:
     try:
         print("=== TabPFN Pruning Run ===")
         print(f"Timestamp: {timestamp}")
+        print(f"Run-Verzeichnis: {run_dir}")
         print(f"Log-Datei: {log_path}")
 
         if cfg.runner is not None:
             print(f"Runner-JSON: {cfg.runner}")
             if cfg.has_explicit_pipeline:
-                print("Modus: Runner (explizite Pipeline / pruned_transformer_blocks aktiv)")
+                print(
+                    "Modus: Runner (explizite Pipeline / pruned_transformer_blocks aktiv)"
+                )
             else:
-                print("Modus: Runner (keine explizite Pipeline, nur Parameter aus JSON)")
+                print(
+                    "Modus: Runner (keine explizite Pipeline, nur Parameter aus JSON)"
+                )
         else:
             print("Modus: CLI-Parameter (kein Runner)")
 
@@ -92,10 +110,9 @@ def main() -> None:
 
         pipeline_runner: PrunerPipeline = PrunerPipeline(cfg=cfg)
 
-        pipeline = pipeline_runner.run(
+        pipeline: PipelineResult = pipeline_runner.run(
             ctx=ctx,
             qt_abs=qt_abs,
-            epsilon=cfg.epsilon,
             metric=cfg.metric,
             average=cfg.qt_avg,
             max_outer_loops=10,
@@ -121,9 +138,10 @@ def main() -> None:
         if cfg.runner is None:
             runner_info = pipeline_runner.get_runner_json()
             runner_filename = f"runner_config_{timestamp}.json"
-            with open(runner_filename, "w", encoding="utf-8") as f:
+            runner_path = os.path.join(run_dir, runner_filename)
+            with open(runner_path, "w", encoding="utf-8") as f:
                 json.dump(runner_info, f, indent=2)
-            print(f"Runner-JSON gespeichert: {runner_filename}")
+            print(f"Runner-JSON gespeichert: {runner_path}")
 
         for i, cp in enumerate(pipeline.checkpoints, start=1):
             nonzero_cp = cp["nonzero"]
@@ -140,23 +158,26 @@ def main() -> None:
                 f"Quality={quality_pct:.2f}.pt"
             )
 
-            torch.save(cp["state"], fname)
+            checkpoint_path = os.path.join(run_dir, fname)
+            torch.save(cp["state"], checkpoint_path)
             print(
-                f"Checkpoint gespeichert: {fname} | "
+                f"Checkpoint gespeichert: {checkpoint_path} | "
                 f"{base.metric_name.upper()}={cp['Q']:.4f} "
                 f"({quality_pct:.2f}%) | "
                 f"t_infer={cp['t_infer']:.3f}s | "
                 f"nonzero={nonzero_cp}"
             )
 
-        torch.save(pipeline.final_state, "pruned_tab_pfn_final.pt")
-        print("Final gespeichert: pruned_tab_pfn_final.pt")
+        final_path = os.path.join(run_dir, "pruned_tab_pfn_final.pt")
+        torch.save(pipeline.final_state, final_path)
+        print(f"Final gespeichert: {final_path}")
 
     finally:
         sys.stdout = original_stdout
         sys.stderr = original_stderr
         log_file.close()
         print(f"Log-Datei erstellt: {log_path}")
+        print(f"Alle Artefakte liegen in: {run_dir}")
 
 
 if __name__ == "__main__":

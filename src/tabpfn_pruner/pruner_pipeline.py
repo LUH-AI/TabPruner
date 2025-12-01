@@ -117,7 +117,6 @@ class PrunerPipeline:
 
         cfg = self.last_result.cfg
 
-        # ---------------- parameters ----------------
         parameters: Dict[str, Any] = {
             "openml_id": cfg.openml_id,
             "target_col": cfg.target_col,
@@ -169,7 +168,6 @@ class PrunerPipeline:
         self,
         ctx: TabPFNContext,
         qt_abs: float,
-        epsilon: float,
         metric: str,
         average: str,
         max_outer_loops: int,
@@ -221,6 +219,9 @@ class PrunerPipeline:
 
             seeds: List[int] = self._generate_random_seeds(n=self.cfg.up_num_seeds)
 
+            # -------------------------------------------------
+            # Unstructured Pruning (UP) – Kandidat 1
+            # -------------------------------------------------
             if self.cfg.up_mode is not None:
                 backbone.load_state_dict(common_state)
 
@@ -260,20 +261,37 @@ class PrunerPipeline:
                 Q_up = up.last_Q if up.last_Q is not None else float("-inf")
                 t_up = up.last_t or 0.0
                 nonzero_up = up.last_nonzero or prev_nonzero_iter
+                pruned_up_step = max(0, prev_nonzero_iter - nonzero_up)
 
                 if verbose:
                     print(
                         f"[PIPE] UP: Q={Q_up:.4f}, "
-                        f"t={t_up:.3f}s, nonzero={nonzero_up}"
+                        f"t={t_up:.3f}s, nonzero={nonzero_up}, "
+                        f"pruned_step={pruned_up_step}"
                     )
 
-                if Q_up > best_Q and up.last_state is not None:
-                    best_Q = Q_up
-                    best_t = t_up
-                    best_nonzero = nonzero_up
-                    best_pruner = up
-                    best_kind = "UP"
+                if up.last_state is not None:
+                    choose_up = False
+                    if best_pruner is None:
+                        choose_up = True
+                    else:
+                        # Primär: mehr geprunte Parameter (nonzero kleiner ist besser)
+                        if nonzero_up < best_nonzero:
+                            choose_up = True
+                        # Bei gleicher Parameternzahl: besseres Q als Tie-Breaker
+                        elif nonzero_up == best_nonzero and Q_up > best_Q:
+                            choose_up = True
 
+                    if choose_up:
+                        best_Q = Q_up
+                        best_t = t_up
+                        best_nonzero = nonzero_up
+                        best_pruner = up
+                        best_kind = "UP"
+
+            # -------------------------------------------------
+            # Structured Pruning (SP) – Kandidat 2
+            # -------------------------------------------------
             backbone.load_state_dict(common_state)
             sp = StructuredPruner(verbose=True)
             sp.prune(
@@ -288,19 +306,37 @@ class PrunerPipeline:
             Q_sp = sp.last_Q if sp.last_Q is not None else float("-inf")
             t_sp = sp.last_t or 0.0
             nonzero_sp = sp.last_nonzero or prev_nonzero_iter
+            pruned_sp_step = max(0, prev_nonzero_iter - nonzero_sp)
 
             if verbose:
                 print(
-                    f"[PIPE] SP: Q={Q_sp:.4f}, t={t_sp:.3f}s, nonzero={nonzero_sp}"
+                    f"[PIPE] SP: Q={Q_sp:.4f}, "
+                    f"t={t_sp:.3f}s, nonzero={nonzero_sp}, "
+                    f"pruned_step={pruned_sp_step}"
                 )
 
-            if Q_sp > best_Q and sp.last_state is not None:
-                best_Q = Q_sp
-                best_t = t_sp
-                best_nonzero = nonzero_sp
-                best_pruner = sp
-                best_kind = "SP"
+            if sp.last_state is not None:
+                choose_sp = False
+                if best_pruner is None:
+                    choose_sp = True
+                else:
+                    # Primär: mehr geprunte Parameter
+                    if nonzero_sp < best_nonzero:
+                        choose_sp = True
+                    # Tie-Breaker: höheres Q
+                    elif nonzero_sp == best_nonzero and Q_sp > best_Q:
+                        choose_sp = True
 
+                if choose_sp:
+                    best_Q = Q_sp
+                    best_t = t_sp
+                    best_nonzero = nonzero_sp
+                    best_pruner = sp
+                    best_kind = "SP"
+
+            # -------------------------------------------------
+            # Abbruchbedingung (nur noch Qualitätsschwelle qt_abs)
+            # -------------------------------------------------
             if best_pruner is None or best_pruner.last_state is None or best_Q < qt_abs:
                 if verbose:
                     print(
@@ -322,7 +358,8 @@ class PrunerPipeline:
 
             if verbose:
                 print(
-                    f"[PIPE] -> gewählt: {best_kind} mit Q={current_Q:.4f}, "
+                    f"[PIPE] -> gewählt: {best_kind} mit "
+                    f"Q={current_Q:.4f}, "
                     f"all remaining nonzero={current_nonzero}, "
                     f"pruned in this step={step_pruned}, "
                     f"pruned total in pipeline={total_pruned}"
@@ -349,10 +386,8 @@ class PrunerPipeline:
                 }
             )
 
-            if abs(current_Q - qt_abs) <= epsilon:
-                if verbose:
-                    print("[PIPE] Ziel erreicht: |Q - QT_abs| ≤ ε")
-                break
+            # kein epsilon-Check mehr – Q darf schwanken,
+            # wir laufen bis qt_abs unterschritten wird oder max_outer_loops erreicht ist
 
         final_state: dict = PrunerUtils.snapshot_state_dict(backbone)
         return PipelineResult(
@@ -366,6 +401,8 @@ class PrunerPipeline:
             cfg=self.cfg,
             transformer_pruner=transformer_pruner,
         )
+
+
 
     def _run_with_explicit_pipeline(
         self,

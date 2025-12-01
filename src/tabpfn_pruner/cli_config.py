@@ -34,7 +34,6 @@ class RunConfig:
     metric: str
     qt_pct: float
     target_col: Optional[str]
-    epsilon: float = 0.001
 
     up_mode: UPMode = UPMode.RANDOM_INTERVALS
     up_l1_step_pct: float = 10.0
@@ -112,16 +111,6 @@ def _parse_test_size(raw: str) -> float:
     return v
 
 
-def _parse_epsilon(raw: str) -> float:
-    try:
-        v = float(raw)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(f"epsilon muss float sein: {raw}") from e
-    if v <= 0.0:
-        raise argparse.ArgumentTypeError("epsilon muss > 0 sein.")
-    return v
-
-
 def _parse_interval_width_pct(raw: str, flag_name: str) -> float:
     try:
         v = float(raw)
@@ -175,7 +164,6 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
     metric = _parse_metric(str(metric_raw))
 
     target_col = params.get("target_col", None)
-    epsilon = _parse_epsilon(str(get_opt("epsilon", 0.001)))
 
     up_mode_raw = get_opt("up_mode", "random_intervals")
     if isinstance(up_mode_raw, UPMode):
@@ -245,7 +233,6 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
         metric=metric,
         qt_pct=qt_pct,
         target_col=target_col,
-        epsilon=epsilon,
         up_mode=up_mode,
         up_l1_step_pct=up_l1_step_pct,
         up_interval_width_pct=up_interval_width_pct,
@@ -321,12 +308,6 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         required=True,
         help="Erlaubter Qualitätsverlust in Prozent (0 <= qt-pct < 100).",
     )
-    parser.add_argument(
-        "--epsilon",
-        type=_parse_epsilon,
-        default=0.001,
-        help="Toleranz für |Q - QT_abs| (Standard: 0.001).",
-    )
 
     parser.add_argument(
         "--up-mode",
@@ -390,7 +371,6 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         metric=args.metric,
         qt_pct=args.qt_pct,
         target_col=args.target_col,
-        epsilon=args.epsilon,
         up_mode=args.up_mode,
         up_l1_step_pct=float(args.up_l1_step_pct),
         up_interval_width_pct=float(args.up_interval_width_pct),
