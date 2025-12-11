@@ -2,36 +2,179 @@ from __future__ import annotations
 
 import copy
 import time
-from typing import List, Tuple
+from dataclasses import dataclass
+from typing import List, Tuple, Optional, Set
 
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+
+from tabpfn import TabPFNClassifier
 import torch
 import torch.nn as nn
 import torch.nn.utils.prune as prune
+import openml
 
-from tabpfn_runtime import TabPFNContext, compute_quality
+
+SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
+
+
+@dataclass
+class TabPFNContext:
+    clf: TabPFNClassifier
+    X_train: pd.DataFrame
+    y_train: np.ndarray
+    X_val: pd.DataFrame
+    y_val: np.ndarray
+    target_used: str
+    device: str
+    n_passes: int
+
+
+@dataclass
+class QualityResult:
+    metric_name: str
+    metric_value: float
 
 
 class PrunerUtils:
     @staticmethod
-    def find_backbone_in_classifier(clf: object) -> nn.Module:
-        for name in ("model", "backbone", "network", "transformer", "net", "torch_model"):
-            m = getattr(clf, name, None)
-            if isinstance(m, nn.Module):
-                return m
-
-        for attr in dir(clf):
-            m = getattr(clf, attr, None)
-            if isinstance(m, nn.Module):
-                return m
-
-        if isinstance(clf, nn.Module):
-            return clf
-
-        raise RuntimeError("Kein PyTorch-Backbone im Klassifikator gefunden.")
+    def _resolve_device(prefer: Optional[str] = None) -> str:
+        if prefer in {"cpu", "cuda"}:
+            return prefer
+        try:
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            return "cpu"
 
     @staticmethod
-    def snapshot_state_dict(module: nn.Module) -> dict:
-        return copy.deepcopy(module.state_dict())
+    def _load_openml_dataset(
+        openml_id: int,
+        target_override: Optional[str] = None,
+    ) -> Tuple[pd.DataFrame, str]:
+        print(f"Lade OpenML-Datensatz {openml_id} ...")
+        ds = openml.datasets.get_dataset(openml_id)
+        target_name: str = target_override or ds.default_target_attribute
+        X, y, _, _ = ds.get_data(target=target_name)
+        df: pd.DataFrame = pd.concat([X, y.rename(target_name)], axis=1)
+        print(
+            f"Geladen: {ds.name} | Zeilen: {df.shape[0]} | "
+            f"Spalten: {df.shape[1]} | Target: {target_name}"
+        )
+        return df, target_name
+
+    @staticmethod
+    def init_tabpfn(
+        openml_id: int,
+        target_col: Optional[str] = None,
+        test_size: float = 0.2,
+        random_state: int = 42,
+        device: Optional[str] = None,
+        n_passes: Optional[int] = None,
+    ) -> TabPFNContext:
+        t0: float = time.perf_counter()
+
+        data_frame, target_used = PrunerUtils._load_openml_dataset(
+            openml_id=openml_id,
+            target_override=target_col,
+        )
+
+        x: pd.DataFrame = data_frame.drop(columns=[target_used])
+        y: np.ndarray = data_frame[target_used].to_numpy()
+        print(f"Feature-Matrix: {x.shape} | Zielvektor: {y.shape}")
+
+        print("Erzeuge Train/Validation-Split ...")
+        X_train, X_val, y_train, y_val = train_test_split(
+            x,
+            y,
+            test_size=test_size,
+            random_state=random_state,
+            stratify=y,
+        )
+        print(f"Train: {X_train.shape[0]} | Val: {X_val.shape[0]}")
+
+        dev: str = PrunerUtils._resolve_device(device)
+        if n_passes is None:
+            n_passes = 1 if dev == "cpu" else 8
+        print(f"Device: {dev} | Ensembling-Durchläufe (für compute_quality): {n_passes}")
+
+        clf: TabPFNClassifier = TabPFNClassifier(device=dev)
+        print("Initialisiere TabPFN (fit) ...")
+        t_fit: float = time.perf_counter()
+        clf.fit(X_train, y_train)
+        print(f"Initialisierung abgeschlossen. Dauer: {time.perf_counter() - t_fit:.2f}s")
+        print(f"Gesamtzeit init: {time.perf_counter() - t0:.2f}s")
+
+        return TabPFNContext(
+            clf=clf,
+            X_train=X_train,
+            y_train=y_train,
+            X_val=X_val,
+            y_val=y_val,
+            target_used=target_used,
+            device=dev,
+            n_passes=int(n_passes),
+        )
+
+    def compute_quality(
+        ctx: TabPFNContext,
+        metric: str,
+        average: str = "macro",
+    ) -> QualityResult:
+        m: str = metric.lower()
+        if m not in SUPPORTED_METRICS:
+            raise ValueError(f"Unbekannte Metrik: {m}. Erlaubt: {sorted(SUPPORTED_METRICS)}")
+
+        if ctx.n_passes <= 1:
+            y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
+        else:
+            probas: list[np.ndarray] = [ctx.clf.predict_proba(ctx.X_val) for _ in range(ctx.n_passes)]
+            y_proba = np.mean(probas, axis=0)
+
+        y_true: np.ndarray = ctx.y_val
+        y_pred: np.ndarray = np.argmax(y_proba, axis=1)
+
+        classes: Optional[np.ndarray] = getattr(ctx.clf, "classes_", None)
+
+        if classes is not None:
+            if y_true.dtype.kind in ("U", "S", "O"):
+                class_to_idx: dict = {label: idx for idx, label in enumerate(classes)}
+                y_true_idx: np.ndarray = np.array([class_to_idx[val] for val in y_true], dtype=int)
+            else:
+                if not np.array_equal(np.sort(np.unique(y_true)), np.sort(np.unique(y_pred))):
+                    class_to_idx = {label: idx for idx, label in enumerate(classes)}
+                    y_true_idx = np.array([class_to_idx[val] for val in y_true], dtype=int)
+                else:
+                    y_true_idx = y_true
+        else:
+            y_true_idx = y_true
+
+        if m == "ac":
+            val: float = float(accuracy_score(y_true_idx, y_pred))
+
+        elif m == "f1":
+            val = float(f1_score(y_true_idx, y_pred, average=average, zero_division=0))
+
+        else:
+            try:
+                c: int = int(y_proba.shape[1])
+                if c == 2:
+                    val = float(roc_auc_score(y_true_idx, y_proba[:, 1]))
+                else:
+                    val = float(
+                        roc_auc_score(
+                            y_true_idx,
+                            y_proba,
+                            multi_class="ovr",
+                            average=average,
+                        )
+                    )
+            except ValueError:
+                val = 0.0
+
+        return QualityResult(metric_name=m, metric_value=val)
+
 
     @staticmethod
     def evaluate_Q(
@@ -40,9 +183,26 @@ class PrunerUtils:
         average: str,
     ) -> Tuple[float, float]:
         t0 = time.perf_counter()
-        q = compute_quality(ctx, metric=metric, average=average, verbose=False)
+        q = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
         dt = time.perf_counter() - t0
         return float(q.metric_value), float(dt)
+
+    @staticmethod
+    def find_backbone_in_classifier(clf: TabPFNClassifier) -> nn.Module:
+        m = getattr(clf, "model_", None)
+        if isinstance(m, nn.Module):
+            return m
+
+        for attr in dir(clf):
+            m = getattr(clf, attr, None)
+            if isinstance(m, nn.Module):
+                return m
+
+        raise RuntimeError("Kein PyTorch-Backbone im Klassifikator gefunden.")
+
+    @staticmethod
+    def snapshot_state_dict(module: nn.Module) -> dict:
+        return copy.deepcopy(module.state_dict())
 
     @staticmethod
     def count_nonzero_params(module: nn.Module) -> int:
@@ -56,11 +216,48 @@ class PrunerUtils:
     @staticmethod
     def collect_prunable_params(backbone: nn.Module) -> List[Tuple[nn.Module, str]]:
         params: List[Tuple[nn.Module, str]] = []
-        for module in backbone.modules():
+
+        for name, module in backbone.named_modules():
+            if not isinstance(module, nn.Linear):
+                continue
+
+            if not (name.startswith("transformer_encoder.layers.") and ".mlp." in name):
+                continue
+
             weight = getattr(module, "weight", None)
             if isinstance(weight, torch.Tensor) and weight.dim() > 1:
                 params.append((module, "weight"))
+
         return params
+
+    @staticmethod
+    def print_prunable_weights(backbone: nn.Module) -> None:
+        params = PrunerUtils.collect_prunable_params(backbone)
+
+        print("=== PRUNABLE WEIGHTS ===")
+        if not params:
+            print("  (keine prunebaren Gewichte gefunden)")
+            print("=== ENDE PRUNABLE WEIGHTS ===")
+            return
+
+        name_by_module = {m: n for n, m in backbone.named_modules()}
+
+        for module, attr_name in params:
+            weight: torch.Tensor = getattr(module, attr_name)
+            bias = getattr(module, "bias", None)
+            mod_name = name_by_module.get(module, "<unbekannt>")
+
+            num_w = int(weight.numel())
+            num_b = int(bias.numel()) if isinstance(bias, torch.Tensor) else 0
+
+            print(
+                f"  {mod_name}: {module.__class__.__name__}.{attr_name}, "
+                f"weight_shape={tuple(weight.shape)}, "
+                f"bias_shape={tuple(bias.shape) if isinstance(bias, torch.Tensor) else None}, "
+                f"weight_params={num_w}, bias_params={num_b}"
+            )
+
+        print("=== ENDE PRUNABLE WEIGHTS ===")
 
     @staticmethod
     def remaining_active_weights(

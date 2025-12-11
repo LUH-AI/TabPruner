@@ -8,9 +8,8 @@ import torch.nn as nn
 
 from cli_config import RunConfig, UpSpStep
 from structured_pruner import StructuredPruner
-from tabpfn_runtime import TabPFNContext
 from unstructured_pruner import UnstructuredPruner
-from pruner_utils import PrunerUtils
+from pruner_utils import PrunerUtils, TabPFNContext
 from enums import UPMode
 from transformer_pruning import TransformerBlockPruner
 
@@ -32,11 +31,46 @@ class PipelineResult:
 
 
 class PrunerPipeline:
-
     def __init__(self, cfg: RunConfig) -> None:
         self.cfg: RunConfig = cfg
         self.transformer_pruner: Optional[TransformerBlockPruner] = None
         self.last_result: Optional[PipelineResult] = None
+
+        self.up_attempts_per_width: int = cfg.up_attempts_per_width
+        self._up_current_num_intervals: Optional[int] = None
+        self._up_attempts_remaining: Optional[int] = None
+
+        self.sp_attempts_per_width: int = cfg.sp_attempts_per_width
+        self._sp_current_num_intervals: Optional[int] = None
+        self._sp_attempts_remaining: Optional[int] = None
+
+        self.base_total_nonzero_overall: Optional[int] = None
+        self.base_prunable_nonzero: Optional[int] = None
+
+        self.stop_requested: bool = False
+
+    def request_stop(self) -> None:
+        self.stop_requested = True
+
+    @staticmethod
+    def _next_interval_value(current: Optional[int]) -> int:
+        if current is None or current <= 0:
+            return 10
+
+        tmp = current
+        exp = 0
+        while tmp % 10 == 0 and tmp != 0:
+            tmp //= 10
+            exp += 1
+
+        mantissa = tmp
+
+        if mantissa == 1:
+            return 2 * (10 ** exp)
+        elif mantissa == 2:
+            return 10 ** (exp + 1)
+        else:
+            return max(1, current * 2)
 
     @staticmethod
     def _generate_random_seeds(n: int = 5) -> List[int]:
@@ -45,74 +79,778 @@ class PrunerPipeline:
     @staticmethod
     def _default_random_candidate_pcts() -> List[float]:
         return [
-            5,
-            10,
-            15,
-            20,
-            25,
-            30,
-            35,
-            40,
-            45,
-            50,
-            55,
-            60,
-            65,
-            70,
-            75,
-            80,
-            85,
-            90,
+            5, 10, 15, 20, 25, 30, 35, 40, 45, 50,
+            55, 60, 65, 70, 75, 80, 85, 90,
         ]
 
     def run(
         self,
         ctx: TabPFNContext,
         qt_abs: float,
-        metric: str,
-        average: str,
-        max_outer_loops: int = 10,
-        verbose: bool = True,
     ) -> PipelineResult:
-        tb_pruner = TransformerBlockPruner(verbose=verbose)
-        tb_pruner.run(
+        use_tbp = "tbp" in self.cfg.pruners
+        use_up = "up" in self.cfg.pruners
+        use_sp = "sp" in self.cfg.pruners
+
+        tb_pruner: Optional[TransformerBlockPruner] = None
+
+        clf0: nn.Module = ctx.clf
+        backbone0: nn.Module = PrunerUtils.find_backbone_in_classifier(clf0)
+        self.base_total_nonzero_overall = PrunerUtils.count_nonzero_params(backbone0)
+
+        if use_tbp:
+            print("[PIPE] TransformerBlockPruning aktiviert (tbp in --pruner).")
+            tb_pruner = TransformerBlockPruner()
+
+            preselected_indices: Optional[List[int]] = None
+            runner_tbp = getattr(self.cfg, "pruned_transformer_blocks", None)
+
+            if getattr(self.cfg, "has_explicit_pipeline", False) and runner_tbp is not None:
+                if isinstance(runner_tbp, dict):
+                    removed = runner_tbp.get("removed_indices") or []
+                else:
+                    removed = getattr(runner_tbp, "removed_indices", None) or []
+
+                if removed:
+                    preselected_indices = [int(i) for i in removed]
+                    print(
+                        "[PIPE/TBP-RUNNER] Verwende vorgegebene Block-Indizes "
+                        f"aus Runner-Konfiguration: {preselected_indices}"
+                    )
+
+            tb_pruner.run(
+                ctx=ctx,
+                qt_abs=qt_abs,
+                metric=self.cfg.metric,
+                average=self.cfg.qt_avg,
+                preselected_indices=preselected_indices,
+            )
+            self.transformer_pruner = tb_pruner
+
+            clf_after_tbp: nn.Module = ctx.clf
+            backbone_after_tbp: nn.Module = PrunerUtils.find_backbone_in_classifier(clf_after_tbp)
+            print("[PIPE] Prunebare MLP-Gewichte nach TransformerBlockPruning:")
+            PrunerUtils.print_prunable_weights(backbone_after_tbp)
+            print("=" * 60)
+
+            prunable_after_tbp = PrunerUtils.collect_prunable_params(backbone_after_tbp)
+            self.base_prunable_nonzero = PrunerUtils.remaining_active_weights(prunable_after_tbp)
+
+        else:
+            print("[PIPE] TransformerBlockPruning deaktiviert (tbp nicht in --pruner).")
+            self.transformer_pruner = None
+
+            prunable_now = PrunerUtils.collect_prunable_params(backbone0)
+            self.base_prunable_nonzero = PrunerUtils.remaining_active_weights(prunable_now)
+
+        if not self.cfg.has_explicit_pipeline and not use_up and not use_sp:
+            print(
+                "[PIPE] Keine UP/SP-Pipeline aktiv (weder up noch sp in --pruner). "
+                "Es wird nur der aktuelle Zustand ohne weitere Schritte zurückgegeben."
+            )
+
+            clf: nn.Module = ctx.clf
+            backbone: nn.Module = PrunerUtils.find_backbone_in_classifier(clf)
+            current_Q, current_t = PrunerUtils.evaluate_Q(ctx, self.cfg.metric, self.cfg.qt_avg)
+            current_nonzero: int = PrunerUtils.count_nonzero_params(backbone)
+
+            path: List[str] = [
+                f"BASE(Q={current_Q:.4f}, t={current_t:.3f}s, nonzero={current_nonzero})"
+            ]
+
+            checkpoints: List[Dict[str, Any]] = [
+                {
+                    "label": "BASE",
+                    "kind": "BASE",
+                    "Q": current_Q,
+                    "t_infer": current_t,
+                    "nonzero": current_nonzero,
+                    "state": PrunerUtils.snapshot_state_dict(backbone),
+                    "n_label": 0.0,
+                    "pruned_step": 0,
+                    "pruned_total": 0,
+                    "meta": {},
+                }
+            ]
+
+            result = PipelineResult(
+                final_state=PrunerUtils.snapshot_state_dict(backbone),
+                final_Q=current_Q,
+                final_infer_time_s=current_t,
+                steps=[],
+                path=path,
+                iterations=0,
+                checkpoints=checkpoints,
+                cfg=self.cfg,
+                transformer_pruner=tb_pruner,
+            )
+            self.last_result = result
+            return result
+
+        result = self._run_iterations(
             ctx=ctx,
             qt_abs=qt_abs,
-            metric=metric,
-            average=average,
+            transformer_pruner=tb_pruner,
         )
-        self.transformer_pruner = tb_pruner
-
-        if getattr(self.cfg, "has_explicit_pipeline", False):
-            result = self._run_with_explicit_pipeline(
-                ctx=ctx,
-                qt_abs=qt_abs,
-                metric=metric,
-                average=average,
-                max_outer_loops=max_outer_loops,
-                verbose=verbose,
-                transformer_pruner=tb_pruner,
-            )
-        else:
-            result = self._run_with_search(
-                ctx=ctx,
-                qt_abs=qt_abs,
-                metric=metric,
-                average=average,
-                max_outer_loops=max_outer_loops,
-                verbose=verbose,
-                transformer_pruner=tb_pruner,
-            )
 
         self.last_result = result
         return result
+    
 
+    def _on_sp_random_intervals_failure(self) -> None:
+        if self._sp_attempts_remaining is None or self._sp_current_num_intervals is None:
+            return
+
+        self._sp_attempts_remaining -= 1
+
+        print(
+            f"[PIPE/SP] Versuch für RANDOM_INTERVALS gescheitert "
+            f"(Tiefe 0 fand kein Intervall), "
+            f"verbleibende Versuche für {self._sp_current_num_intervals} Intervalle: "
+            f"{self._sp_attempts_remaining}"
+        )
+
+        if self._sp_attempts_remaining <= 0:
+            self._sp_current_num_intervals = self._next_interval_value(self._sp_current_num_intervals)
+            self._sp_attempts_remaining = self.sp_attempts_per_width
+            print(
+                f"[PIPE/SP] Alle Versuche aufgebraucht – "
+                f"Intervallanzahl auf {self._sp_current_num_intervals} gesetzt "
+                f"(feste Folge 10, 20, 100, 200, ...), "
+                f"Versuche zurückgesetzt auf {self.sp_attempts_per_width}."
+            )
+
+    def _on_up_random_intervals_failure(self) -> None:
+        if self._up_attempts_remaining is None or self._up_current_num_intervals is None:
+            return
+
+        self._up_attempts_remaining -= 1
+
+        print(
+            f"[PIPE/UP] Versuch für RANDOM_INTERVALS gescheitert "
+            f"(Tiefe 0 fand kein Intervall), "
+            f"verbleibende Versuche für {self._up_current_num_intervals} Intervalle: "
+            f"{self._up_attempts_remaining}"
+        )
+
+        if self._up_attempts_remaining <= 0:
+            self._up_current_num_intervals = self._next_interval_value(self._up_current_num_intervals)
+            self._up_attempts_remaining = self.up_attempts_per_width
+            print(
+                f"[PIPE/UP] Alle Versuche aufgebraucht – "
+                f"Intervallanzahl auf {self._up_current_num_intervals} gesetzt "
+                f"(feste Folge 10, 20, 100, 200, ...), "
+                f"Versuche zurückgesetzt auf {self.up_attempts_per_width}."
+            )
+
+    def _run_iterations(
+        self,
+        ctx: TabPFNContext,
+        qt_abs: float,
+        transformer_pruner: Optional[TransformerBlockPruner],
+    ) -> PipelineResult:
+        clf: nn.Module = ctx.clf
+        backbone: nn.Module = PrunerUtils.find_backbone_in_classifier(clf)
+
+        current_Q, current_t = PrunerUtils.evaluate_Q(ctx, self.cfg.metric, self.cfg.qt_avg)
+        current_nonzero: int = PrunerUtils.count_nonzero_params(backbone)
+        base_nonzero: int = current_nonzero
+
+        self._up_current_num_intervals = self.cfg.up_num_intervals
+        self._up_attempts_remaining = self.up_attempts_per_width
+
+        self._sp_current_num_intervals = self.cfg.sp_num_intervals
+        self._sp_attempts_remaining = self.sp_attempts_per_width
+
+        path: List[str] = [
+            f"BASE(Q={current_Q:.4f}, t={current_t:.3f}s, nonzero={current_nonzero})"
+        ]
+        steps: List[PrunerStep] = []
+
+        base_meta: Dict[str, Any] = (
+            {"from_runner": True} if self.cfg.has_explicit_pipeline else {}
+        )
+
+        checkpoints: List[Dict[str, Any]] = [
+            {
+                "label": "BASE",
+                "kind": "BASE",
+                "Q": current_Q,
+                "t_infer": current_t,
+                "nonzero": current_nonzero,
+                "state": PrunerUtils.snapshot_state_dict(backbone),
+                "n_label": 0.0,
+                "pruned_step": 0,
+                "pruned_total": 0,
+                "meta": base_meta,
+            }
+        ]
+
+        use_up = "up" in self.cfg.pruners
+        use_sp = "sp" in self.cfg.pruners
+
+        use_runner = self.cfg.has_explicit_pipeline
+
+        max_iterations: Optional[int] = getattr(self.cfg, "iterations", None)
+
+        iteration_idx: int = 1
+        self.stop_requested = False
+
+        while not self.stop_requested:
+            if max_iterations is not None and iteration_idx > max_iterations:
+                print(
+                    f"[PIPE] Iterationslimit erreicht "
+                    f"({max_iterations}) -> Pipeline beendet."
+                )
+                break
+
+            print(f"\n[PIPE] Iteration {iteration_idx}")
+
+            prev_nonzero_iter: int = current_nonzero
+
+            step_cfg, pruner, outcome = self._get_next_step(
+                iteration_idx=iteration_idx,
+                ctx=ctx,
+                backbone=backbone,
+                qt_abs=qt_abs,
+                base_nonzero=base_nonzero,
+                prev_nonzero_iter=prev_nonzero_iter,
+                use_up=use_up,
+                use_sp=use_sp,
+                use_runner=use_runner,
+            )
+
+            if step_cfg is None or pruner is None or outcome is None:
+                print("[PIPE] Kein weiterer gültiger Schritt -> Pipeline beendet.")
+                break
+
+            current_Q = float(outcome["Q"])
+            current_t = float(outcome["t"])
+            current_nonzero = int(outcome["nonzero"])
+            step_pruned = int(outcome["step_pruned"])
+            total_pruned = int(outcome["total_pruned"])
+            chosen_kind = outcome["kind"]
+            label = outcome["label"]
+            meta = outcome["meta"]
+
+            steps.append(pruner)
+
+            path.append(
+                f"{label}(Q={current_Q:.4f}, t={current_t:.3f}s, "
+                f"nonzero={current_nonzero}, "
+                f"pruned_step={step_pruned}, pruned_total={total_pruned})"
+            )
+            checkpoints.append(
+                {
+                    "label": label,
+                    "kind": chosen_kind,
+                    "Q": current_Q,
+                    "t_infer": current_t,
+                    "nonzero": current_nonzero,
+                    "state": PrunerUtils.snapshot_state_dict(backbone),
+                    "n_label": 0.0,
+                    "pruned_step": step_pruned,
+                    "pruned_total": total_pruned,
+                    "meta": meta,
+                }
+            )
+
+            if not use_runner:
+                if self.cfg.up_sp_pipeline is None:
+                    self.cfg.up_sp_pipeline = []
+                self.cfg.up_sp_pipeline.append(step_cfg)
+
+            iteration_idx += 1
+
+        final_state: dict = PrunerUtils.snapshot_state_dict(backbone)
+        return PipelineResult(
+            final_state=final_state,
+            final_Q=current_Q,
+            final_infer_time_s=current_t,
+            steps=steps,
+            path=path,
+            iterations=len(steps),
+            checkpoints=checkpoints,
+            cfg=self.cfg,
+            transformer_pruner=transformer_pruner,
+        )
+
+    def _get_next_step(
+        self,
+        iteration_idx: int,
+        ctx: TabPFNContext,
+        backbone: nn.Module,
+        qt_abs: float,
+        base_nonzero: int,
+        prev_nonzero_iter: int,
+        use_up: bool,
+        use_sp: bool,
+        use_runner: bool,
+    ) -> tuple[
+        Optional[UpSpStep],
+        Optional[PrunerStep],
+        Optional[Dict[str, Any]],
+    ]:
+        if use_runner:
+            if not self.cfg.up_sp_pipeline or iteration_idx > len(self.cfg.up_sp_pipeline):
+                print(
+                    f"[PIPE/RUNNER] Kein weiterer Schritt in up_sp_pipeline "
+                    f"für Iteration {iteration_idx} -> abbrechen"
+                )
+                return None, None, None
+
+            step_cfg = self.cfg.up_sp_pipeline[iteration_idx - 1]
+
+            if step_cfg.seed is None:
+                print(
+                    f"[PIPE/RUNNER] Schritt {step_cfg.step} "
+                    f"(kind={step_cfg.kind}, mode={step_cfg.mode}) ohne Seed -> übersprungen"
+                )
+                return None, None, None
+
+            outcome = self._run_step(
+                ctx=ctx,
+                backbone=backbone,
+                qt_abs=qt_abs,
+                base_nonzero=base_nonzero,
+                prev_nonzero_iter=prev_nonzero_iter,
+                step_cfg=step_cfg,
+                from_runner=True,
+                apply_to_backbone=True,
+            )
+
+            if outcome is None:
+                return None, None, None
+
+            pruner = outcome["pruner"]
+            return step_cfg, pruner, outcome
+
+        else:
+            step_cfg, pruner, outcome = self._search_best_step(
+                iteration_idx=iteration_idx,
+                ctx=ctx,
+                backbone=backbone,
+                qt_abs=qt_abs,
+                base_nonzero=base_nonzero,
+                prev_nonzero_iter=prev_nonzero_iter,
+                use_up=use_up,
+                use_sp=use_sp,
+            )
+            return step_cfg, pruner, outcome
+
+    def _search_best_step(
+        self,
+        iteration_idx: int,
+        ctx: TabPFNContext,
+        backbone: nn.Module,
+        qt_abs: float,
+        base_nonzero: int,
+        prev_nonzero_iter: int,
+        use_up: bool,
+        use_sp: bool,
+    ) -> tuple[
+        Optional[UpSpStep],
+        Optional[PrunerStep],
+        Optional[Dict[str, Any]],
+    ]:
+        if not use_up and not use_sp:
+            print("[PIPE] Weder UP noch SP aktiv -> kein Such-Step möglich")
+            return None, None, None
+
+        common_state: dict = PrunerUtils.snapshot_state_dict(backbone)
+
+        best_outcome: Optional[Dict[str, Any]] = None
+        best_step_cfg: Optional[UpSpStep] = None
+
+        seeds: List[int] = self._generate_random_seeds(n=self.cfg.up_num_seeds)
+        seed_for_step = seeds[0] if seeds else 0
+
+        def run_candidate(kind: str, mode: Optional[str]) -> tuple[Optional[UpSpStep], Optional[Dict[str, Any]]]:
+            backbone.load_state_dict(common_state)
+
+            step_cfg = UpSpStep(
+                step=iteration_idx,
+                kind=kind,
+                mode=mode,
+                seed=seed_for_step,
+                intervals=[],
+            )
+
+            outcome = self._run_step(
+                ctx=ctx,
+                backbone=backbone,
+                qt_abs=qt_abs,
+                base_nonzero=base_nonzero,
+                prev_nonzero_iter=prev_nonzero_iter,
+                step_cfg=step_cfg,
+                from_runner=False,
+                apply_to_backbone=False,
+            )
+            return step_cfg, outcome
+
+        up_outcome: Optional[Dict[str, Any]] = None
+        up_step_cfg: Optional[UpSpStep] = None
+
+        if use_up and self.cfg.up_mode is not None:
+            up_mode_str = {
+                UPMode.L1: "l1",
+                UPMode.RANDOM_FIXED: "random_fixed",
+                UPMode.RANDOM_INTERVALS: "random_intervals",
+            }.get(self.cfg.up_mode, "").lower()
+
+            up_step_cfg, up_outcome = run_candidate("up", up_mode_str)
+
+            if up_outcome is not None:
+                up_success = bool(up_outcome.get("success", True))
+                top_level_success = bool(up_outcome.get("top_level_success", True))
+
+                if self.cfg.up_mode == UPMode.RANDOM_INTERVALS:
+                    if not top_level_success:
+                        self._on_up_random_intervals_failure()
+
+                    if up_success:
+                        best_outcome = up_outcome
+                        best_step_cfg = up_step_cfg
+                else:
+                    if up_success:
+                        best_outcome = up_outcome
+                        best_step_cfg = up_step_cfg
+
+        sp_outcome: Optional[Dict[str, Any]] = None
+        sp_step_cfg: Optional[UpSpStep] = None
+
+        if use_sp:
+            sp_step_cfg, sp_outcome = run_candidate("sp", None)
+
+            if sp_outcome is not None:
+                sp_success = bool(sp_outcome.get("success", True))
+                sp_top_level_success = bool(sp_outcome.get("top_level_success", True))
+
+                if not sp_top_level_success:
+                    self._on_sp_random_intervals_failure()
+
+                if sp_success:
+                    if best_outcome is None:
+                        best_outcome = sp_outcome
+                        best_step_cfg = sp_step_cfg
+                    else:
+                        if sp_outcome["nonzero"] < best_outcome["nonzero"]:
+                            best_outcome = sp_outcome
+                            best_step_cfg = sp_step_cfg
+                        elif (
+                            sp_outcome["nonzero"] == best_outcome["nonzero"]
+                            and sp_outcome["Q"] > best_outcome["Q"]
+                        ):
+                            best_outcome = sp_outcome
+                            best_step_cfg = sp_step_cfg
+
+        infinity_mode = getattr(self.cfg, "iterations", None) is None
+
+        if infinity_mode:
+            def stuck(outcome: Optional[Dict[str, Any]]) -> bool:
+                if outcome is None:
+                    return False
+                return (not outcome.get("success", True)) and (not outcome.get("had_multi_candidate", True))
+
+            active_candidates = 0
+            stuck_candidates = 0
+
+            if use_up and up_outcome is not None:
+                active_candidates += 1
+                if stuck(up_outcome):
+                    stuck_candidates += 1
+
+            if use_sp and sp_outcome is not None:
+                active_candidates += 1
+                if stuck(sp_outcome):
+                    stuck_candidates += 1
+
+            if active_candidates > 0 and stuck_candidates == active_candidates:
+                print(
+                    "[PIPE] Infinity-Limit erreicht: UP/SP testen nur noch "
+                    "Einzel-Gewichte/-Strukturen ohne Erfolg -> Pipeline beendet."
+                )
+                backbone.load_state_dict(common_state)
+                return None, None, None
+
+        if best_step_cfg is None or best_outcome is None:
+            print(
+                f"[PIPE] Kein gültiger Such-Step in Iteration {iteration_idx} "
+                f"(alle Kandidaten unter QT_abs oder fehlerhaft) -> abbrechen"
+            )
+            backbone.load_state_dict(common_state)
+            return None, None, None
+
+        pruner: PrunerStep = best_outcome["pruner"]
+        if pruner.last_state is None:
+            backbone.load_state_dict(common_state)
+            return None, None, None
+
+        backbone.load_state_dict(pruner.last_state)
+
+        total_pruned = int(best_outcome["total_pruned"])
+
+        base_prunable = getattr(self, "base_prunable_nonzero", None)
+        base_total = getattr(self, "base_total_nonzero_overall", None)
+
+        if base_prunable is not None and base_prunable > 0:
+            pct_pruned_prunable = 100.0 * float(total_pruned) / float(base_prunable)
+            prunable_str = f"{pct_pruned_prunable:.2f}%"
+        else:
+            prunable_str = "n/a"
+
+        if base_total is not None and base_total > 0:
+            pct_pruned_total = 100.0 * float(total_pruned) / float(base_total)
+            total_str = f"{pct_pruned_total:.2f}%"
+        else:
+            total_str = "n/a"
+
+        print(
+            f"[PIPE] -> gewählt: {best_outcome['kind']} mit "
+            f"Q={best_outcome['Q']:.4f}, "
+            f"all remaining nonzero={int(best_outcome['nonzero'])}, "
+            f"pruned in this step={int(best_outcome['step_pruned'])}, "
+            f"pruned total in pipeline={total_pruned} "
+            f"({prunable_str} der prunebaren in Pipeline, {total_str} aller ursprünglichen Nonzeros)"
+        )
+
+        return best_step_cfg, pruner, best_outcome
+
+    def _run_step(
+        self,
+        ctx: TabPFNContext,
+        backbone: nn.Module,
+        qt_abs: float,
+        base_nonzero: int,
+        prev_nonzero_iter: int,
+        step_cfg: UpSpStep,
+        from_runner: bool,
+        apply_to_backbone: bool,
+    ) -> Optional[Dict[str, Any]]:
+        common_state: dict = PrunerUtils.snapshot_state_dict(backbone)
+        backbone.load_state_dict(common_state)
+
+        kind = step_cfg.kind.lower()
+        mode = (step_cfg.mode or "").lower()
+
+        seed_list = [int(step_cfg.seed)] if step_cfg.seed is not None else None
+
+        if kind == "up":
+            pruner = UnstructuredPruner()
+
+            if (
+                from_runner
+                and mode == "random_intervals"
+                and step_cfg.intervals
+                and step_cfg.seed is not None
+            ):
+                pruner.apply_intervals_from_runner(
+                    ctx=ctx,
+                    metric=self.cfg.metric,
+                    average=self.cfg.qt_avg,
+                    seed=int(step_cfg.seed),
+                    interval_strings=step_cfg.intervals,
+                )
+            else:
+                if mode == "l1":
+                    pruner.prune_l1(
+                        ctx=ctx,
+                        qt_abs=qt_abs,
+                        step_pct=self.cfg.up_l1_step_pct,
+                        metric=self.cfg.metric,
+                        average=self.cfg.qt_avg,
+                        max_steps=100,
+                    )
+                elif mode == "random_fixed":
+                    candidate_pcts = self._default_random_candidate_pcts()
+                    pruner.prune_random_fixed(
+                        ctx=ctx,
+                        qt_abs=qt_abs,
+                        seeds=seed_list,
+                        candidate_pcts=candidate_pcts,
+                        metric=self.cfg.metric,
+                        average=self.cfg.qt_avg,
+                    )
+                elif mode == "random_intervals":
+                    if self._up_current_num_intervals is None:
+                        self._up_current_num_intervals = max(
+                            1, int(getattr(self.cfg, "up_num_intervals", 10))
+                        )
+
+                    if hasattr(self, "_up_attempts_remaining"):
+                        pruner.attempts_remaining = self._up_attempts_remaining
+
+                    pruner.prune_random_intervals(
+                        ctx=ctx,
+                        qt_abs=qt_abs,
+                        metric=self.cfg.metric,
+                        average=self.cfg.qt_avg,
+                        seeds=seed_list,
+                        num_intervals=self._up_current_num_intervals,
+                    )
+                else:
+                    raise ValueError(f"[PIPE] Unbekannter UP-Mode: {mode}")
+
+            chosen_kind = "UP"
+
+
+        elif kind == "sp":
+            pruner = StructuredPruner()
+
+            if from_runner and step_cfg.intervals:
+                pruner.apply_intervals_from_runner(
+                    ctx=ctx,
+                    metric=self.cfg.metric,
+                    average=self.cfg.qt_avg,
+                    seed=int(step_cfg.seed) if step_cfg.seed is not None else 0,
+                    interval_strings=step_cfg.intervals,
+                )
+            else:
+                if self._sp_current_num_intervals is None:
+                    self._sp_current_num_intervals = max(
+                        1, int(getattr(self.cfg, "sp_num_intervals", 10))
+                    )
+
+                if hasattr(self, "_sp_attempts_remaining"):
+                    pruner.attempts_remaining = self._sp_attempts_remaining
+
+                pruner.prune_random_intervals(
+                    ctx=ctx,
+                    qt_abs=qt_abs,
+                    metric=self.cfg.metric,
+                    average=self.cfg.qt_avg,
+                    seeds=seed_list,
+                    num_intervals=self._sp_current_num_intervals,
+                )
+
+            chosen_kind = "SP"
+        else:
+            raise ValueError(f"[PIPE] Unbekannter kind in Step: {step_cfg.kind}")
+
+        Q_new = pruner.last_Q if pruner.last_Q is not None else float("-inf")
+        t_new = pruner.last_t or 0.0
+        nonzero_new = pruner.last_nonzero or prev_nonzero_iter
+
+        had_multi_candidate = bool(
+            getattr(pruner, "last_had_multi_candidate", True)
+        )
+
+        prefix = "[PIPE/RUNNER]" if from_runner else "[PIPE]"
+        print(
+            f"{prefix} {chosen_kind}: Q={Q_new:.4f}, "
+            f"t={t_new:.3f}s, nonzero={nonzero_new}"
+        )
+
+        is_random_intervals_up = (kind == "up" and mode == "random_intervals")
+        is_random_intervals_sp = (kind == "sp")
+
+        top_level_success = True
+        if is_random_intervals_up or is_random_intervals_sp:
+            top_level_success = bool(
+                getattr(pruner, "last_top_level_success", False)
+            )
+
+        success_main = (Q_new >= qt_abs and pruner.last_state is not None)
+
+        if not success_main:
+            backbone.load_state_dict(common_state)
+
+            print(
+                f"{prefix} Schritt gilt als FEHLGESCHLAGEN "
+                f"(Q={Q_new:.4f} < QT_abs={qt_abs:.4f} "
+                f"oder state fehlt). kind={chosen_kind}, mode={mode}"
+            )
+
+            if not (is_random_intervals_up or kind == "sp"):
+                return None
+            else:
+                current_Q = float(Q_new)
+                current_t = float(t_new)
+                current_nonzero = int(prev_nonzero_iter)
+                step_pruned = 0
+                total_pruned = max(0, base_nonzero - current_nonzero)
+                label = pruner.last_label or f"{chosen_kind}-STEP-{step_cfg.step}"
+
+                meta: Dict[str, Any] = {}
+                if from_runner:
+                    meta = {
+                        "runner": {
+                            "step": step_cfg.step,
+                            "kind": step_cfg.kind,
+                            "mode": step_cfg.mode,
+                            "seed": step_cfg.seed,
+                            "intervals": step_cfg.intervals,
+                        }
+                    }
+
+                return {
+                    "pruner": pruner,
+                    "kind": chosen_kind,
+                    "label": label,
+                    "Q": current_Q,
+                    "t": current_t,
+                    "nonzero": current_nonzero,
+                    "step_pruned": step_pruned,
+                    "total_pruned": total_pruned,
+                    "meta": meta,
+                    "success": False,
+                    "top_level_success": top_level_success,
+                    "had_multi_candidate": had_multi_candidate,
+                }
+
+        current_Q = float(pruner.last_Q)
+        current_t = float(pruner.last_t)
+        current_nonzero = int(pruner.last_nonzero)
+
+        step_pruned: int = max(0, prev_nonzero_iter - current_nonzero)
+        total_pruned: int = max(0, base_nonzero - current_nonzero)
+
+        label = pruner.last_label or f"{chosen_kind}-STEP-{step_cfg.step}"
+
+        if apply_to_backbone:
+            backbone.load_state_dict(pruner.last_state)
+            print(
+                f"{prefix} -> übernommen: {chosen_kind} mit Q={current_Q:.4f}, "
+                f"all remaining nonzero={current_nonzero}, "
+                f"pruned in this iteration={step_pruned}, pruned total={total_pruned}"
+            )
+        else:
+            backbone.load_state_dict(common_state)
+
+        meta: Dict[str, Any] = {}
+        if from_runner:
+            meta = {
+                "runner": {
+                    "step": step_cfg.step,
+                    "kind": step_cfg.kind,
+                    "mode": step_cfg.mode,
+                    "seed": step_cfg.seed,
+                    "intervals": step_cfg.intervals,
+                }
+            }
+
+        return {
+            "pruner": pruner,
+            "kind": chosen_kind,
+            "label": label,
+            "Q": current_Q,
+            "t": current_t,
+            "nonzero": current_nonzero,
+            "step_pruned": step_pruned,
+            "total_pruned": total_pruned,
+            "meta": meta,
+            "success": True,
+            "top_level_success": top_level_success,
+            "had_multi_candidate": had_multi_candidate,
+        }
 
     def get_runner_json(self) -> Dict[str, Any]:
         if self.last_result is None:
             raise RuntimeError("get_runner_json wurde aufgerufen, bevor die Pipeline gelaufen ist.")
 
         cfg = self.last_result.cfg
+
+        effective_iterations: int = len(self.last_result.steps)
 
         parameters: Dict[str, Any] = {
             "openml_id": cfg.openml_id,
@@ -121,12 +859,17 @@ class PrunerPipeline:
             "qt_pct": cfg.qt_pct,
             "up_mode": cfg.up_mode.value if getattr(cfg, "up_mode", None) is not None else None,
             "up_l1_step_pct": getattr(cfg, "up_l1_step_pct", None),
-            "up_interval_width_pct": getattr(cfg, "up_interval_width_pct", None),
+            "up_num_intervals": getattr(cfg, "up_num_intervals", None),
             "up_num_seeds": getattr(cfg, "up_num_seeds", None),
+            "up_attempts_per_width": getattr(cfg, "up_attempts_per_width", None),
             "sp_interval_width_pct": getattr(cfg, "sp_interval_width_pct", None),
             "sp_num_seeds": getattr(cfg, "sp_num_seeds", None),
+            "sp_num_intervals": getattr(cfg, "sp_num_intervals", None),
+            "sp_attempts_per_width": getattr(cfg, "sp_attempts_per_width", None),
             "qt_avg": getattr(cfg, "qt_avg", None),
             "test_size": getattr(cfg, "test_size", None),
+            "iterations": effective_iterations,
+            "pruners": getattr(cfg, "pruners", None),
         }
 
         pruned_transformer_blocks: Optional[Dict[str, Any]] = None
@@ -159,450 +902,3 @@ class PrunerPipeline:
             "pruned_transformer_blocks": pruned_transformer_blocks,
             "up_sp_pipeline": up_sp_pipeline,
         }
-
-    def _run_with_search(
-        self,
-        ctx: TabPFNContext,
-        qt_abs: float,
-        metric: str,
-        average: str,
-        max_outer_loops: int,
-        verbose: bool,
-        transformer_pruner: Optional[TransformerBlockPruner],
-    ) -> PipelineResult:
-        clf: nn.Module = ctx.clf
-        backbone: nn.Module = PrunerUtils.find_backbone_in_classifier(clf)
-
-        current_Q, current_t = PrunerUtils.evaluate_Q(ctx, metric, average)
-        current_nonzero: int = PrunerUtils.count_nonzero_params(backbone)
-
-        base_nonzero: int = current_nonzero
-
-        path: List[str] = [
-            f"BASE(Q={current_Q:.4f}, t={current_t:.3f}s, nonzero={current_nonzero})"
-        ]
-        steps: List[PrunerStep] = []
-
-        checkpoints: List[Dict[str, Any]] = [
-            {
-                "label": "BASE",
-                "kind": "BASE",
-                "Q": current_Q,
-                "t_infer": current_t,
-                "nonzero": current_nonzero,
-                "state": PrunerUtils.snapshot_state_dict(backbone),
-                "n_label": 0.0,
-                "pruned_step": 0,
-                "pruned_total": 0,
-                "meta": {},
-            }
-        ]
-
-        for it in range(1, max_outer_loops + 1):
-            if verbose:
-                print(f"\n[PIPE] Iteration {it}")
-
-            prev_nonzero_iter: int = current_nonzero
-
-            common_state: dict = PrunerUtils.snapshot_state_dict(backbone)
-            backbone.load_state_dict(common_state)
-
-            best_pruner: Optional[PrunerStep] = None
-            best_Q: float = float("-inf")
-            best_t: float = 0.0
-            best_nonzero: int = prev_nonzero_iter
-            best_kind: str = ""
-
-            seeds: List[int] = self._generate_random_seeds(n=self.cfg.up_num_seeds)
-
-            if self.cfg.up_mode is not None:
-                backbone.load_state_dict(common_state)
-
-                up = UnstructuredPruner(verbose=True)
-
-                if self.cfg.up_mode == UPMode.L1:
-                    up.prune_l1(
-                        ctx=ctx,
-                        qt_abs=qt_abs,
-                        metric=metric,
-                        average=average,
-                        step_pct=self.cfg.up_l1_step_pct,
-                        max_steps=100,
-                    )
-                elif self.cfg.up_mode == UPMode.RANDOM_FIXED:
-                    candidate_pcts = self._default_random_candidate_pcts()
-                    up.prune_random_fixed(
-                        ctx=ctx,
-                        qt_abs=qt_abs,
-                        metric=metric,
-                        average=average,
-                        seeds=seeds,
-                        candidate_pcts=candidate_pcts,
-                    )
-                elif self.cfg.up_mode == UPMode.RANDOM_INTERVALS:
-                    up.prune_random_intervals(
-                        ctx=ctx,
-                        qt_abs=qt_abs,
-                        metric=metric,
-                        average=average,
-                        seeds=seeds,
-                        step_pct=self.cfg.up_interval_width_pct,
-                    )
-                else:
-                    raise ValueError(f"Unbekannter UPMode: {self.cfg.up_mode}")
-
-                Q_up = up.last_Q if up.last_Q is not None else float("-inf")
-                t_up = up.last_t or 0.0
-                nonzero_up = up.last_nonzero or prev_nonzero_iter
-                pruned_up_step = max(0, prev_nonzero_iter - nonzero_up)
-
-                if verbose:
-                    print(
-                        f"[PIPE] UP: Q={Q_up:.4f}, "
-                        f"t={t_up:.3f}s, nonzero={nonzero_up}, "
-                        f"pruned_step={pruned_up_step}"
-                    )
-
-                if up.last_state is not None:
-                    choose_up = False
-                    if best_pruner is None:
-                        choose_up = True
-                    else:
-                        if nonzero_up < best_nonzero:
-                            choose_up = True
-                        elif nonzero_up == best_nonzero and Q_up > best_Q:
-                            choose_up = True
-
-                    if choose_up:
-                        best_Q = Q_up
-                        best_t = t_up
-                        best_nonzero = nonzero_up
-                        best_pruner = up
-                        best_kind = "UP"
-
-            backbone.load_state_dict(common_state)
-            sp = StructuredPruner(verbose=True)
-            sp.prune(
-                ctx=ctx,
-                qt_abs=qt_abs,
-                metric=metric,
-                average=average,
-                interval_width_pct=self.cfg.sp_interval_width_pct,
-                seeds=None,
-            )
-
-            Q_sp = sp.last_Q if sp.last_Q is not None else float("-inf")
-            t_sp = sp.last_t or 0.0
-            nonzero_sp = sp.last_nonzero or prev_nonzero_iter
-            pruned_sp_step = max(0, prev_nonzero_iter - nonzero_sp)
-
-            if verbose:
-                print(
-                    f"[PIPE] SP: Q={Q_sp:.4f}, "
-                    f"t={t_sp:.3f}s, nonzero={nonzero_sp}, "
-                    f"pruned_step={pruned_sp_step}"
-                )
-
-            if sp.last_state is not None:
-                choose_sp = False
-                if best_pruner is None:
-                    choose_sp = True
-                else:
-                    if nonzero_sp < best_nonzero:
-                        choose_sp = True
-                    elif nonzero_sp == best_nonzero and Q_sp > best_Q:
-                        choose_sp = True
-
-                if choose_sp:
-                    best_Q = Q_sp
-                    best_t = t_sp
-                    best_nonzero = nonzero_sp
-                    best_pruner = sp
-                    best_kind = "SP"
-
-            if best_pruner is None or best_pruner.last_state is None or best_Q < qt_abs:
-                if verbose:
-                    print(
-                        f"[PIPE] Auswahl < QT_abs "
-                        f"({best_Q:.4f} < {qt_abs:.4f}) -> abbrechen"
-                    )
-                backbone.load_state_dict(common_state)
-                break
-
-            step_pruned: int = max(0, prev_nonzero_iter - best_nonzero)
-            total_pruned: int = max(0, base_nonzero - best_nonzero)
-
-            backbone.load_state_dict(best_pruner.last_state)
-            current_Q = float(best_pruner.last_Q)
-            current_t = float(best_pruner.last_t)
-            current_nonzero = int(best_pruner.last_nonzero)
-
-            label = best_pruner.last_label or f"{best_kind}-STEP-{it}"
-
-            if verbose:
-                print(
-                    f"[PIPE] -> gewählt: {best_kind} mit "
-                    f"Q={current_Q:.4f}, "
-                    f"all remaining nonzero={current_nonzero}, "
-                    f"pruned in this step={step_pruned}, "
-                    f"pruned total in pipeline={total_pruned}"
-                )
-
-            steps.append(best_pruner)
-            path.append(
-                f"{label}(Q={current_Q:.4f}, t={current_t:.3f}s, "
-                f"nonzero={current_nonzero}, "
-                f"pruned_step={step_pruned}, pruned_total={total_pruned})"
-            )
-            checkpoints.append(
-                {
-                    "label": label,
-                    "kind": best_kind,
-                    "Q": current_Q,
-                    "t_infer": current_t,
-                    "nonzero": current_nonzero,
-                    "state": PrunerUtils.snapshot_state_dict(backbone),
-                    "n_label": 0.0,
-                    "pruned_step": step_pruned,
-                    "pruned_total": total_pruned,
-                    "meta": {},
-                }
-            )
-
-        final_state: dict = PrunerUtils.snapshot_state_dict(backbone)
-        return PipelineResult(
-            final_state=final_state,
-            final_Q=current_Q,
-            final_infer_time_s=current_t,
-            steps=steps,
-            path=path,
-            iterations=len(steps),
-            checkpoints=checkpoints,
-            cfg=self.cfg,
-            transformer_pruner=transformer_pruner,
-        )
-
-
-
-    def _run_with_explicit_pipeline(
-        self,
-        ctx: TabPFNContext,
-        qt_abs: float,
-        metric: str,
-        average: str,
-        max_outer_loops: int,
-        verbose: bool,
-        transformer_pruner: Optional[TransformerBlockPruner],
-    ) -> PipelineResult:
-        clf: nn.Module = ctx.clf
-        backbone: nn.Module = PrunerUtils.find_backbone_in_classifier(clf)
-
-        current_Q, current_t = PrunerUtils.evaluate_Q(ctx, metric, average)
-        current_nonzero: int = PrunerUtils.count_nonzero_params(backbone)
-        base_nonzero: int = current_nonzero
-
-        path: List[str] = [
-            f"BASE(Q={current_Q:.4f}, t={current_t:.3f}s, nonzero={current_nonzero})"
-        ]
-        steps: List[PrunerStep] = []
-
-        checkpoints: List[Dict[str, Any]] = [
-            {
-                "label": "BASE",
-                "kind": "BASE",
-                "Q": current_Q,
-                "t_infer": current_t,
-                "nonzero": current_nonzero,
-                "state": PrunerUtils.snapshot_state_dict(backbone),
-                "n_label": 0.0,
-                "pruned_step": 0,
-                "pruned_total": 0,
-                "meta": {"from_runner": True},
-            }
-        ]
-
-        if not self.cfg.up_sp_pipeline:
-            final_state = PrunerUtils.snapshot_state_dict(backbone)
-            return PipelineResult(
-                final_state=final_state,
-                final_Q=current_Q,
-                final_infer_time_s=current_t,
-                steps=steps,
-                path=path,
-                iterations=0,
-                checkpoints=checkpoints,
-                cfg=self.cfg,
-                transformer_pruner=transformer_pruner,
-            )
-
-        for step_cfg in self.cfg.up_sp_pipeline:
-            if len(steps) >= max_outer_loops:
-                if verbose:
-                    print(
-                        f"[PIPE/RUNNER] max_outer_loops={max_outer_loops} erreicht -> abbrechen"
-                    )
-                break
-
-            if step_cfg.seed is None:
-                if verbose:
-                    print(
-                        f"[PIPE/RUNNER] Schritt {step_cfg.step} "
-                        f"(kind={step_cfg.kind}, mode={step_cfg.mode}) ohne Seed -> übersprungen"
-                    )
-                continue
-
-            if verbose:
-                print(
-                    f"\n[PIPE/RUNNER] Schritt {step_cfg.step}: "
-                    f"kind={step_cfg.kind}, mode={step_cfg.mode}, seed={step_cfg.seed}"
-                )
-
-            prev_nonzero_iter: int = current_nonzero
-            common_state: dict = PrunerUtils.snapshot_state_dict(backbone)
-            backbone.load_state_dict(common_state)
-
-            kind = step_cfg.kind.lower()
-            mode = (step_cfg.mode or "").lower()
-            seed_list = [int(step_cfg.seed)]
-
-            pruner: PrunerStep
-
-            if kind == "up":
-                pruner = UnstructuredPruner(verbose=True)
-
-                if not mode and self.cfg.up_mode is not None:
-                    mode = {
-                        UPMode.L1: "l1",
-                        UPMode.RANDOM_FIXED: "random_fixed",
-                        UPMode.RANDOM_INTERVALS: "random_intervals",
-                    }.get(self.cfg.up_mode, "").lower()
-
-                if mode == "l1":
-                    pruner.prune_l1(
-                        ctx=ctx,
-                        qt_abs=qt_abs,
-                        metric=metric,
-                        average=average,
-                        step_pct=self.cfg.up_l1_step_pct,
-                        max_steps=100,
-                    )
-                elif mode == "random_fixed":
-                    candidate_pcts = self._default_random_candidate_pcts()
-                    pruner.prune_random_fixed(
-                        ctx=ctx,
-                        qt_abs=qt_abs,
-                        metric=metric,
-                        average=average,
-                        seeds=seed_list,
-                        candidate_pcts=candidate_pcts,
-                    )
-                elif mode == "random_intervals":
-                    pruner.prune_random_intervals(
-                        ctx=ctx,
-                        qt_abs=qt_abs,
-                        metric=metric,
-                        average=average,
-                        seeds=seed_list,
-                        step_pct=self.cfg.up_interval_width_pct,
-                    )
-                else:
-                    raise ValueError(
-                        f"[PIPE/RUNNER] Unbekannter UP-Mode in Pipeline: {mode}"
-                    )
-                chosen_kind = "UP"
-
-            elif kind == "sp":
-                pruner = StructuredPruner(verbose=True)
-                pruner.prune(
-                    ctx=ctx,
-                    qt_abs=qt_abs,
-                    metric=metric,
-                    average=average,
-                    interval_width_pct=self.cfg.sp_interval_width_pct,
-                    seeds=seed_list,
-                )
-                chosen_kind = "SP"
-            else:
-                raise ValueError(
-                    f"[PIPE/RUNNER] Unbekannter kind in Pipeline: {step_cfg.kind}"
-                )
-
-            Q_new = pruner.last_Q if pruner.last_Q is not None else float("-inf")
-            t_new = pruner.last_t or 0.0
-            nonzero_new = pruner.last_nonzero or prev_nonzero_iter
-
-            if verbose:
-                print(
-                    f"[PIPE/RUNNER] {chosen_kind}: Q={Q_new:.4f}, "
-                    f"t={t_new:.3f}s, nonzero={nonzero_new}"
-                )
-
-            if Q_new < qt_abs or pruner.last_state is None:
-                if verbose:
-                    print(
-                        f"[PIPE/RUNNER] Schritt-Q < QT_abs "
-                        f"({Q_new:.4f} < {qt_abs:.4f}) -> abbrechen"
-                    )
-                backbone.load_state_dict(common_state)
-                break
-
-            backbone.load_state_dict(pruner.last_state)
-            current_Q = float(pruner.last_Q)
-            current_t = float(pruner.last_t)
-            current_nonzero = int(pruner.last_nonzero)
-
-            step_pruned: int = max(0, prev_nonzero_iter - current_nonzero)
-            total_pruned: int = max(0, base_nonzero - current_nonzero)
-
-            label = pruner.last_label or f"{chosen_kind}-STEP-{step_cfg.step}"
-
-            if verbose:
-                print(
-                    f"[PIPE/RUNNER] -> übernommen: {chosen_kind} mit Q={current_Q:.4f}, "
-                    f"remaining nonzero={current_nonzero}, "
-                    f"pruned_step={step_pruned}, pruned_total={total_pruned}"
-                )
-
-            meta = {
-                "runner": {
-                    "step": step_cfg.step,
-                    "kind": step_cfg.kind,
-                    "mode": step_cfg.mode,
-                    "seed": step_cfg.seed,
-                    "intervals": step_cfg.intervals,
-                }
-            }
-
-            steps.append(pruner)
-            path.append(
-                f"{label}(Q={current_Q:.4f}, t={current_t:.3f}s, "
-                f"nonzero={current_nonzero}, "
-                f"pruned_step={step_pruned}, pruned_total={total_pruned})"
-            )
-            checkpoints.append(
-                {
-                    "label": label,
-                    "kind": chosen_kind,
-                    "Q": current_Q,
-                    "t_infer": current_t,
-                    "nonzero": current_nonzero,
-                    "state": PrunerUtils.snapshot_state_dict(backbone),
-                    "n_label": 0.0,
-                    "pruned_step": step_pruned,
-                    "pruned_total": total_pruned,
-                    "meta": meta,
-                }
-            )
-
-        final_state: dict = PrunerUtils.snapshot_state_dict(backbone)
-        return PipelineResult(
-            final_state=final_state,
-            final_Q=current_Q,
-            final_infer_time_s=current_t,
-            steps=steps,
-            path=path,
-            iterations=len(steps),
-            checkpoints=checkpoints,
-            cfg=self.cfg,
-            transformer_pruner=transformer_pruner,
-        )
