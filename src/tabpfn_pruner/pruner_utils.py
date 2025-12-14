@@ -358,3 +358,41 @@ class PrunerUtils:
         remaining_after: int = PrunerUtils.remaining_active_weights(new_params)
         removed: int = int(remaining_before - remaining_after)
         return removed
+    
+    @staticmethod
+    def compute_val_proba(ctx: TabPFNContext) -> np.ndarray:
+        if ctx.n_passes <= 1:
+            y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
+        else:
+            probas: list[np.ndarray] = [
+                ctx.clf.predict_proba(ctx.X_val) for _ in range(int(ctx.n_passes))
+            ]
+            y_proba = np.mean(probas, axis=0)
+
+        return np.asarray(y_proba, dtype=float)
+    
+    @staticmethod
+    def kl_divergence(
+        p_base: np.ndarray,
+        p_new: np.ndarray,
+        eps: float = 1e-12,
+    ) -> float:
+        if p_base.shape != p_new.shape:
+            raise ValueError(
+                f"KL-Divergenz: unterschiedliche Formen: base={p_base.shape}, new={p_new.shape}"
+            )
+
+        p = np.clip(p_base, eps, 1.0)
+        q = np.clip(p_new, eps, 1.0)
+
+        kl_per_sample = np.sum(p * np.log(p / q), axis=1)
+        return float(np.mean(kl_per_sample))
+
+    @staticmethod
+    def kl_to_base(
+        ctx: TabPFNContext,
+        base_proba: np.ndarray,
+        eps: float = 1e-12,
+    ) -> float:
+        y_proba_new: np.ndarray = PrunerUtils.compute_val_proba(ctx)
+        return PrunerUtils.kl_divergence(base_proba, y_proba_new, eps=eps)

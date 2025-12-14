@@ -48,6 +48,7 @@ class PrunerPipeline:
         self.base_prunable_nonzero: Optional[int] = None
 
         self.stop_requested: bool = False
+        self.base_val_proba = None
 
     def request_stop(self) -> None:
         self.stop_requested = True
@@ -256,6 +257,12 @@ class PrunerPipeline:
         current_nonzero: int = PrunerUtils.count_nonzero_params(backbone)
         base_nonzero: int = current_nonzero
 
+        try:
+            self.base_val_proba = PrunerUtils.compute_val_proba(ctx)
+        except Exception as exc:
+            print(f"[PIPE/KL] Warnung: Konnte Basis-Vorhersagen nicht berechnen: {exc}")
+            self.base_val_proba = None
+
         self._up_current_num_intervals = self.cfg.up_num_intervals
         self._up_attempts_remaining = self.up_attempts_per_width
 
@@ -374,6 +381,7 @@ class PrunerPipeline:
             cfg=self.cfg,
             transformer_pruner=transformer_pruner,
         )
+
 
     def _get_next_step(
         self,
@@ -534,15 +542,26 @@ class PrunerPipeline:
                         best_outcome = sp_outcome
                         best_step_cfg = sp_step_cfg
                     else:
-                        if sp_outcome["nonzero"] < best_outcome["nonzero"]:
-                            best_outcome = sp_outcome
-                            best_step_cfg = sp_step_cfg
-                        elif (
-                            sp_outcome["nonzero"] == best_outcome["nonzero"]
-                            and sp_outcome["Q"] > best_outcome["Q"]
-                        ):
-                            best_outcome = sp_outcome
-                            best_step_cfg = sp_step_cfg
+                        used_kl = False
+                        sp_kl = sp_outcome.get("kl_to_base")
+                        best_kl = best_outcome.get("kl_to_base")
+
+                        if sp_kl is not None and best_kl is not None:
+                            used_kl = True
+                            if sp_kl < best_kl - 1e-9:
+                                best_outcome = sp_outcome
+                                best_step_cfg = sp_step_cfg
+
+                        if not used_kl:
+                            if sp_outcome["nonzero"] < best_outcome["nonzero"]:
+                                best_outcome = sp_outcome
+                                best_step_cfg = sp_step_cfg
+                            elif (
+                                sp_outcome["nonzero"] == best_outcome["nonzero"]
+                                and sp_outcome["Q"] > best_outcome["Q"]
+                            ):
+                                best_outcome = sp_outcome
+                                best_step_cfg = sp_step_cfg
 
         infinity_mode = getattr(self.cfg, "iterations", None) is None
 
@@ -605,6 +624,9 @@ class PrunerPipeline:
         else:
             total_str = "n/a"
 
+        kl_value = best_outcome.get("kl_to_base")
+        kl_info = f", KL_to_base={kl_value:.6f}" if kl_value is not None else ""
+
         print(
             f"[PIPE] -> gewählt: {best_outcome['kind']} mit "
             f"Q={best_outcome['Q']:.4f}, "
@@ -612,9 +634,11 @@ class PrunerPipeline:
             f"pruned in this step={int(best_outcome['step_pruned'])}, "
             f"pruned total in pipeline={total_pruned} "
             f"({prunable_str} der prunebaren in Pipeline, {total_str} aller ursprünglichen Nonzeros)"
+            f"{kl_info}"
         )
 
         return best_step_cfg, pruner, best_outcome
+
 
     def _run_step(
         self,
@@ -693,7 +717,6 @@ class PrunerPipeline:
 
             chosen_kind = "UP"
 
-
         elif kind == "sp":
             pruner = StructuredPruner()
 
@@ -767,6 +790,7 @@ class PrunerPipeline:
                 current_Q = float(Q_new)
                 current_t = float(t_new)
                 current_nonzero = int(prev_nonzero_iter)
+
                 step_pruned = 0
                 total_pruned = max(0, base_nonzero - current_nonzero)
                 label = pruner.last_label or f"{chosen_kind}-STEP-{step_cfg.step}"
@@ -796,11 +820,27 @@ class PrunerPipeline:
                     "success": False,
                     "top_level_success": top_level_success,
                     "had_multi_candidate": had_multi_candidate,
+                    "kl_to_base": None,
                 }
 
         current_Q = float(pruner.last_Q)
         current_t = float(pruner.last_t)
         current_nonzero = int(pruner.last_nonzero)
+
+        kl_to_base: Optional[float] = None
+        if self.base_val_proba is not None:
+            try:
+                backbone.load_state_dict(pruner.last_state)
+                kl_to_base = PrunerUtils.kl_to_base(
+                    ctx=ctx,
+                    base_proba=self.base_val_proba,
+                    eps=1e-12,
+                )
+            except Exception as exc:
+                print(f"{prefix} Warnung: KL-Divergenz konnte nicht berechnet werden: {exc}")
+                kl_to_base = None
+            finally:
+                backbone.load_state_dict(common_state)
 
         step_pruned: int = max(0, prev_nonzero_iter - current_nonzero)
         total_pruned: int = max(0, base_nonzero - current_nonzero)
@@ -842,7 +882,9 @@ class PrunerPipeline:
             "success": True,
             "top_level_success": top_level_success,
             "had_multi_candidate": had_multi_candidate,
+            "kl_to_base": kl_to_base,
         }
+
 
     def get_runner_json(self) -> Dict[str, Any]:
         if self.last_result is None:
