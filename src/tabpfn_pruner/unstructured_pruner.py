@@ -90,15 +90,15 @@ class UnstructuredPruner:
 
     def to_runner_step_dict(self, step_index: int) -> Dict[str, Any]:
 
-        if getattr(self, "last_run_mode", None) is not None:
+        if self.last_run_mode is not None:
             mode_str = self.last_run_mode.value
         else:
             mode_str = None
 
         interval_strings: List[str] = []
 
-        if getattr(self, "last_run_mode", None) == UPMode.RANDOM_INTERVALS:
-            intervals = getattr(self, "accepted_intervals", [])
+        if self.last_run_mode == UPMode.RANDOM_INTERVALS:
+            intervals = self.accepted_intervals
             interval_strings = [
                 f"[{format(start, '.15g')},{format(end, '.15g')}]"
                 for (start, end) in intervals
@@ -108,7 +108,7 @@ class UnstructuredPruner:
             "step": step_index,
             "kind": "up",
             "mode": mode_str,
-            "seed": getattr(self, "best_seed", None),
+            "seed": self.best_seed,
             "intervals": interval_strings,
         }
 

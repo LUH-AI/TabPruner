@@ -104,13 +104,13 @@ class PrunerPipeline:
             tb_pruner = TransformerBlockPruner()
 
             preselected_indices: Optional[List[int]] = None
-            runner_tbp = getattr(self.cfg, "pruned_transformer_blocks", None)
+            runner_tbp = self.cfg.pruned_transformer_blocks
 
-            if getattr(self.cfg, "has_explicit_pipeline", False) and runner_tbp is not None:
+            if self.cfg.has_explicit_pipeline and runner_tbp is not None:
                 if isinstance(runner_tbp, dict):
                     removed = runner_tbp.get("removed_indices") or []
                 else:
-                    removed = getattr(runner_tbp, "removed_indices", None) or []
+                    removed = runner_tbp.removed_indices or []
 
                 if removed:
                     preselected_indices = [int(i) for i in removed]
@@ -298,7 +298,7 @@ class PrunerPipeline:
 
         use_runner = self.cfg.has_explicit_pipeline
 
-        max_iterations: Optional[int] = getattr(self.cfg, "iterations", None)
+        max_iterations: Optional[int] = self.cfg.iterations
 
         iteration_idx: int = 1
         self.stop_requested = False
@@ -563,7 +563,7 @@ class PrunerPipeline:
                                 best_outcome = sp_outcome
                                 best_step_cfg = sp_step_cfg
 
-        infinity_mode = getattr(self.cfg, "iterations", None) is None
+        infinity_mode = self.cfg.iterations is None
 
         if infinity_mode:
             def stuck(outcome: Optional[Dict[str, Any]]) -> bool:
@@ -609,8 +609,8 @@ class PrunerPipeline:
 
         total_pruned = int(best_outcome["total_pruned"])
 
-        base_prunable = getattr(self, "base_prunable_nonzero", None)
-        base_total = getattr(self, "base_total_nonzero_overall", None)
+        base_prunable = self.base_prunable_nonzero
+        base_total = self.base_total_nonzero_overall
 
         if base_prunable is not None and base_prunable > 0:
             pct_pruned_prunable = 100.0 * float(total_pruned) / float(base_prunable)
@@ -698,7 +698,7 @@ class PrunerPipeline:
                 elif mode == "random_intervals":
                     if self._up_current_num_intervals is None:
                         self._up_current_num_intervals = max(
-                            1, int(getattr(self.cfg, "up_num_intervals", 10))
+                            1, int(self.cfg.up_num_intervals)
                         )
 
                     if hasattr(self, "_up_attempts_remaining"):
@@ -731,7 +731,7 @@ class PrunerPipeline:
             else:
                 if self._sp_current_num_intervals is None:
                     self._sp_current_num_intervals = max(
-                        1, int(getattr(self.cfg, "sp_num_intervals", 10))
+                        1, int(self.cfg.sp_num_intervals)
                     )
 
                 if hasattr(self, "_sp_attempts_remaining"):
@@ -754,9 +754,7 @@ class PrunerPipeline:
         t_new = pruner.last_t or 0.0
         nonzero_new = pruner.last_nonzero or prev_nonzero_iter
 
-        had_multi_candidate = bool(
-            getattr(pruner, "last_had_multi_candidate", True)
-        )
+        had_multi_candidate = pruner.last_had_multi_candidate
 
         prefix = "[PIPE/RUNNER]" if from_runner else "[PIPE]"
         print(
@@ -769,9 +767,7 @@ class PrunerPipeline:
 
         top_level_success = True
         if is_random_intervals_up or is_random_intervals_sp:
-            top_level_success = bool(
-                getattr(pruner, "last_top_level_success", False)
-            )
+            top_level_success = pruner.last_top_level_success
 
         success_main = (Q_new >= qt_abs and pruner.last_state is not None)
 
@@ -899,26 +895,25 @@ class PrunerPipeline:
             "target_col": cfg.target_col,
             "metric": cfg.metric,
             "qt_pct": cfg.qt_pct,
-            "up_mode": cfg.up_mode.value if getattr(cfg, "up_mode", None) is not None else None,
-            "up_l1_step_pct": getattr(cfg, "up_l1_step_pct", None),
-            "up_num_intervals": getattr(cfg, "up_num_intervals", None),
-            "up_num_seeds": getattr(cfg, "up_num_seeds", None),
-            "up_attempts_per_width": getattr(cfg, "up_attempts_per_width", None),
-            "sp_interval_width_pct": getattr(cfg, "sp_interval_width_pct", None),
-            "sp_num_seeds": getattr(cfg, "sp_num_seeds", None),
-            "sp_num_intervals": getattr(cfg, "sp_num_intervals", None),
-            "sp_attempts_per_width": getattr(cfg, "sp_attempts_per_width", None),
-            "qt_avg": getattr(cfg, "qt_avg", None),
-            "test_size": getattr(cfg, "test_size", None),
+            "up_mode": cfg.up_mode.value if cfg.up_mode is not None else None,
+            "up_l1_step_pct": cfg.up_l1_step_pct,
+            "up_num_intervals": cfg.up_num_intervals,
+            "up_num_seeds": cfg.up_num_seeds,
+            "up_attempts_per_width": cfg.up_attempts_per_width,
+            "sp_num_seeds": cfg.sp_num_seeds,
+            "sp_num_intervals": cfg.sp_num_intervals,
+            "sp_attempts_per_width": cfg.sp_attempts_per_width,
+            "qt_avg": cfg.qt_avg,
+            "test_size": cfg.test_size,
             "iterations": effective_iterations,
-            "pruners": getattr(cfg, "pruners", None),
+            "pruners": cfg.pruners,
         }
 
         pruned_transformer_blocks: Optional[Dict[str, Any]] = None
         tb = self.last_result.transformer_pruner
         if tb is not None:
-            removed = getattr(tb, "removed_indices", None)
-            block_count = getattr(tb, "block_count", None)
+            removed = tb.removed_indices
+            block_count = tb.block_count
 
             if removed is not None or block_count is not None:
                 pruned_transformer_blocks = {
