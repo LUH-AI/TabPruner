@@ -3,6 +3,7 @@ from typing import List, Sequence, Tuple, Optional, Dict, Any
 
 import torch
 import torch.nn as nn
+import torch.nn.utils.prune as prune
 
 from pruner_utils import PrunerUtils, TabPFNContext
 
@@ -120,28 +121,44 @@ class StructuredPruner:
 
         return active_structs
 
-
     @staticmethod
-    def _zero_structures(
+    def sp_apply_pruning_by_row_indices(
         structures: List[Tuple[nn.Linear, int]],
         indices: torch.Tensor,
+        *,
+        bake: bool = True,
     ) -> int:
         if indices.numel() == 0:
             return 0
 
-        zeroed = 0
-        with torch.no_grad():
-            for idx in indices.tolist():
-                m, row_idx = structures[idx]
-                W = m.weight.data
-                already_zero = bool((W[row_idx, :] == 0).all().item())
-                W[row_idx, :] = 0.0
-                if hasattr(m, "bias") and isinstance(m.bias, torch.Tensor):
-                    if m.bias.data.numel() == W.size(0):
-                        m.bias.data[row_idx] = 0.0
-                if not already_zero:
-                    zeroed += 1
-        return zeroed
+        removed = 0
+
+        by_module: dict[nn.Linear, List[int]] = {}
+        for idx in indices.tolist():
+            m, row_idx = structures[idx]
+            by_module.setdefault(m, []).append(int(row_idx))
+
+        for m, rows in by_module.items():
+            W: torch.Tensor = m.weight
+            rows_t = torch.tensor(rows, device=W.device, dtype=torch.long)
+
+            with torch.no_grad():
+                already_zero = (W.detach()[rows_t, :] == 0).all(dim=1)
+                removed += int((~already_zero).sum().item())
+
+            mask = torch.ones_like(W, dtype=torch.float32)
+            mask[rows_t, :] = 0.0
+
+            prune.custom_from_mask(m, name="weight", mask=mask)
+
+            if bake:
+                prune.remove(m, "weight")
+
+            if hasattr(m, "bias") and isinstance(m.bias, torch.Tensor) and m.bias.numel() == W.size(0):
+                with torch.no_grad():
+                    m.bias.data[rows_t] = 0.0
+
+        return int(removed)
     
     def prune_random_intervals(
         self,
@@ -353,7 +370,11 @@ class StructuredPruner:
                         continue
 
                     backbone.load_state_dict(base_state)
-                    _ = self._zero_structures(active_structs, candidate_zero_indices)
+                    _ = StructuredPruner.sp_apply_pruning_by_row_indices(
+                        structures=active_structs,
+                        indices=candidate_zero_indices,
+                        bake=True,
+                    )
 
                     Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
                     nonzero = PrunerUtils.count_nonzero_params(backbone)

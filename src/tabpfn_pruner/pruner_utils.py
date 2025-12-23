@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import time
 from dataclasses import dataclass
-from typing import List, Tuple, Optional, Set
+from typing import Any, Dict, List, Tuple, Optional, Set
 
 import numpy as np
 import pandas as pd
@@ -99,7 +99,10 @@ class PrunerUtils:
             n_passes = 1 if dev == "cpu" else 8
         print(f"Device: {dev} | Ensembling-Durchläufe (für compute_quality): {n_passes}")
 
-        clf: TabPFNClassifier = TabPFNClassifier(device=dev)
+        clf: TabPFNClassifier = TabPFNClassifier(
+            device=dev, 
+            ignore_pretraining_limits=True
+        )
         print("Initialisiere TabPFN (fit) ...")
         t_fit: float = time.perf_counter()
         clf.fit(X_train, y_train)
@@ -203,15 +206,82 @@ class PrunerUtils:
     @staticmethod
     def snapshot_state_dict(module: nn.Module) -> dict:
         return copy.deepcopy(module.state_dict())
-
+    
     @staticmethod
-    def count_nonzero_params(module: nn.Module) -> int:
+    def get_current_weights_abs(backbone: nn.Module) -> int:
+        """
+        Absolute Anzahl aller Gewichte (Parameter-Elemente) im gesamten Modell.
+        """
         total = 0
-        for p in module.parameters():
+        for p in backbone.parameters():
             if p is None:
                 continue
-            total += (p != 0).sum().item()
+            total += p.numel()
         return int(total)
+
+    @staticmethod
+    def count_nonzero_params(backbone: nn.Module) -> int:
+        """
+        Anzahl aktuell aktiver (nonzero) Parameter-Elemente.
+        """
+        total = 0
+        for p in backbone.parameters():
+            if p is None:
+                continue
+            total += int((p != 0).sum().item())
+        return int(total)
+
+
+    @staticmethod
+    def get_current_weights_prunable(backbone: nn.Module) -> int:
+        """
+        Gibt die aktuell Anzahl der prunable Gewichte zurück. Die Anzahl bezieht sich nur auf den MLP Layer.
+        """
+        params_to_prune: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
+        return PrunerUtils.remaining_active_weights(params_to_prune)
+
+    @staticmethod
+    def _collect_prunable_linear_modules(backbone: nn.Module) -> List[nn.Linear]:
+        modules: List[nn.Linear] = []
+        for name, module in backbone.named_modules():
+            if not isinstance(module, nn.Linear):
+                continue
+            if not (name.startswith("transformer_encoder.layers.") and ".mlp." in name):
+                continue
+            if hasattr(module, "weight"):
+                modules.append(module)
+        return modules
+
+    @staticmethod
+    def _remaining_active_outputs_for_module(m: nn.Linear) -> int:
+        W = m.weight
+        mask = getattr(m, "weight_mask", None)
+        if mask is not None:
+            M = mask
+        else:
+            M = (W != 0).to(W.dtype)
+
+        row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
+        return int(row_active.sum().item())
+
+    @staticmethod
+    def get_current_structures_abs(backbone: nn.Module) -> int:
+        modules = PrunerUtils._collect_prunable_linear_modules(backbone)
+        total = 0
+        for m in modules:
+            W = getattr(m, "weight", None)
+            if isinstance(W, torch.Tensor):
+                total += int(W.size(0))
+        return int(total)
+
+    @staticmethod
+    def get_current_structures_prunable(backbone: nn.Module) -> int:
+        modules = PrunerUtils._collect_prunable_linear_modules(backbone)
+        total_active = 0
+        with torch.no_grad():
+            for m in modules:
+                total_active += PrunerUtils._remaining_active_outputs_for_module(m)
+        return int(total_active)
 
     @staticmethod
     def collect_prunable_params(backbone: nn.Module) -> List[Tuple[nn.Module, str]]:
@@ -396,3 +466,134 @@ class PrunerUtils:
     ) -> float:
         y_proba_new: np.ndarray = PrunerUtils.compute_val_proba(ctx)
         return PrunerUtils.kl_divergence(base_proba, y_proba_new, eps=eps)
+    
+
+    @staticmethod
+    def state_dict_to_sparse_checkpoint(
+        sd: Dict[str, Any],
+        *,
+        sparsify_if_nz_frac_leq: float = 0.30,
+    ) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "__format__": "sparse_state_dict_v2",
+            "__torch_version__": torch.__version__,
+            "tensors": {},
+            "cfg": {"sparsify_if_nz_frac_leq": float(sparsify_if_nz_frac_leq)},
+        }
+        tensors: Dict[str, Any] = out["tensors"]
+
+        print(
+            f"[SPARSE-CKPT] Regel: nz_frac ≤ {sparsify_if_nz_frac_leq*100:.1f}% → SPARSE, sonst DENSE"
+        )
+
+        for k, v in sd.items():
+            if not torch.is_tensor(v):
+                tensors[k] = {"non_tensor": True, "value": v}
+                print(f"[SPARSE-CKPT] {k}: non-tensor → SKIP")
+                continue
+
+            t = v.detach().cpu()
+            shape = tuple(t.shape)
+            dtype_str = str(t.dtype)
+
+            if t.numel() == 0:
+                tensors[k] = {"shape": shape, "dtype": dtype_str, "is_empty": True}
+                print(f"[SPARSE-CKPT] {k}: empty tensor {shape} → EMPTY")
+                continue
+
+            flat = t.reshape(-1)
+            idx = (flat != 0).nonzero(as_tuple=False).reshape(-1)
+            nnz = int(idx.numel())
+            n = int(flat.numel())
+
+            if nnz == 0:
+                tensors[k] = {"shape": shape, "dtype": dtype_str, "all_zero": True}
+                print(f"[SPARSE-CKPT] {k}: {shape} nnz=0 (0.00%) → ALL_ZERO")
+                continue
+
+            nz_frac = nnz / n
+
+            if nz_frac > sparsify_if_nz_frac_leq:
+                tensors[k] = {
+                    "shape": shape,
+                    "dtype": dtype_str,
+                    "dense": True,
+                    "values": t,
+                    "nnz": nnz,
+                    "n": n,
+                    "nz_frac": float(nz_frac),
+                }
+                print(
+                    f"[SPARSE-CKPT] {k}: {shape} nnz={nnz}/{n} "
+                    f"({nz_frac*100:.2f}%) > {sparsify_if_nz_frac_leq*100:.1f}% → DENSE"
+                )
+                continue
+
+            vals = flat[idx]
+            tensors[k] = {
+                "shape": shape,
+                "dtype": dtype_str,
+                "dense": False,
+                "indices": idx.to(torch.int32),
+                "values": vals,
+                "nnz": nnz,
+                "n": n,
+                "nz_frac": float(nz_frac),
+            }
+
+            print(
+                f"[SPARSE-CKPT] {k}: {shape} nnz={nnz}/{n} "
+                f"({nz_frac*100:.2f}%) ≤ {sparsify_if_nz_frac_leq*100:.1f}% → SPARSE"
+            )
+
+        return out
+    
+
+    @staticmethod
+    def dense_state_dict_from_sparse(sparse_ckpt: Dict[str, Any]) -> Dict[str, torch.Tensor]:
+        fmt = sparse_ckpt.get("__format__", "")
+        if fmt not in ("sparse_state_dict_v1", "sparse_state_dict_v2"):
+            raise ValueError("Unbekanntes Sparse-Checkpoint-Format.")
+
+        tensors_in = sparse_ckpt.get("tensors", {})
+        dense: Dict[str, torch.Tensor] = {}
+
+        for k, info in tensors_in.items():
+            if info.get("non_tensor", False):
+                continue
+
+            shape = tuple(info.get("shape", ()))
+            dtype_str = info.get("dtype", "torch.float32")
+            dtype = getattr(torch, dtype_str.split(".")[-1]) if dtype_str.startswith("torch.") else torch.float32
+
+            if info.get("is_empty", False):
+                dense[k] = torch.empty(shape, dtype=dtype)
+                continue
+
+            if info.get("all_zero", False):
+                dense[k] = torch.zeros(shape, dtype=dtype)
+                continue
+
+            if info.get("dense", False):
+                dense[k] = info["values"].to(dtype)
+                continue
+
+            idx = info["indices"].to(torch.long)
+            vals = info["values"].to(dtype)
+
+            flat = torch.zeros(int(torch.prod(torch.tensor(shape))), dtype=dtype)
+            flat[idx] = vals
+            dense[k] = flat.view(shape)
+
+        return dense
+
+
+    @staticmethod
+    def save_sparse_checkpoint_from_state_dict(state_dict: Dict[str, Any], path: str) -> None:
+        ckpt = PrunerUtils.state_dict_to_sparse_checkpoint(state_dict)
+        torch.save(ckpt, path)
+
+    @staticmethod
+    def load_model_from_sparse_state_dict(model: nn.Module, sparse_ckpt: Dict[str, Any], strict: bool = True) -> None:
+        dense_sd = PrunerUtils.dense_state_dict_from_sparse(sparse_ckpt)
+        model.load_state_dict(dense_sd, strict=strict)

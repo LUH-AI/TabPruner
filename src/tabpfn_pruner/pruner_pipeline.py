@@ -159,6 +159,11 @@ class PrunerPipeline:
                 f"BASE(Q={current_Q:.4f}, t={current_t:.3f}s, nonzero={current_nonzero})"
             ]
 
+            w_abs = PrunerUtils.get_current_weights_abs(backbone)
+            w_pru = PrunerUtils.get_current_weights_prunable(backbone)
+            s_abs = PrunerUtils.get_current_structures_abs(backbone)
+            s_pru = PrunerUtils.get_current_structures_prunable(backbone)
+
             checkpoints: List[Dict[str, Any]] = [
                 {
                     "label": "BASE",
@@ -166,6 +171,12 @@ class PrunerPipeline:
                     "Q": current_Q,
                     "t_infer": current_t,
                     "nonzero": current_nonzero,
+
+                    "weights_abs": w_abs,
+                    "weights_prunable": w_pru,
+                    "structs_abs": s_abs,
+                    "structs_prunable": s_pru,
+
                     "state": PrunerUtils.snapshot_state_dict(backbone),
                     "n_label": 0.0,
                     "pruned_step": 0,
@@ -278,6 +289,11 @@ class PrunerPipeline:
             {"from_runner": True} if self.cfg.has_explicit_pipeline else {}
         )
 
+        base_w_abs = PrunerUtils.get_current_weights_abs(backbone)
+        base_w_pru = PrunerUtils.get_current_weights_prunable(backbone)
+        base_s_abs = PrunerUtils.get_current_structures_abs(backbone)
+        base_s_pru = PrunerUtils.get_current_structures_prunable(backbone)
+
         checkpoints: List[Dict[str, Any]] = [
             {
                 "label": "BASE",
@@ -285,6 +301,12 @@ class PrunerPipeline:
                 "Q": current_Q,
                 "t_infer": current_t,
                 "nonzero": current_nonzero,
+
+                "weights_abs": base_w_abs,
+                "weights_prunable": base_w_pru,
+                "structs_abs": base_s_abs,
+                "structs_prunable": base_s_pru,
+
                 "state": PrunerUtils.snapshot_state_dict(backbone),
                 "n_label": 0.0,
                 "pruned_step": 0,
@@ -292,6 +314,7 @@ class PrunerPipeline:
                 "meta": base_meta,
             }
         ]
+
 
         use_up = "up" in self.cfg.pruners
         use_sp = "sp" in self.cfg.pruners
@@ -347,6 +370,12 @@ class PrunerPipeline:
                 f"nonzero={current_nonzero}, "
                 f"pruned_step={step_pruned}, pruned_total={total_pruned})"
             )
+
+            w_abs = PrunerUtils.get_current_weights_abs(backbone)
+            w_pru = PrunerUtils.get_current_weights_prunable(backbone)
+            s_abs = PrunerUtils.get_current_structures_abs(backbone)
+            s_pru = PrunerUtils.get_current_structures_prunable(backbone)
+
             checkpoints.append(
                 {
                     "label": label,
@@ -354,6 +383,12 @@ class PrunerPipeline:
                     "Q": current_Q,
                     "t_infer": current_t,
                     "nonzero": current_nonzero,
+
+                    "weights_abs": w_abs,
+                    "weights_prunable": w_pru,
+                    "structs_abs": s_abs,
+                    "structs_prunable": s_pru,
+
                     "state": PrunerUtils.snapshot_state_dict(backbone),
                     "n_label": 0.0,
                     "pruned_step": step_pruned,
@@ -502,6 +537,7 @@ class PrunerPipeline:
         if use_up and self.cfg.up_mode is not None:
             up_mode_str = {
                 UPMode.L1: "l1",
+                UPMode.L1_LAYER: "l1_layer",
                 UPMode.RANDOM_FIXED: "random_fixed",
                 UPMode.RANDOM_INTERVALS: "random_intervals",
             }.get(self.cfg.up_mode, "").lower()
@@ -678,6 +714,15 @@ class PrunerPipeline:
             else:
                 if mode == "l1":
                     pruner.prune_l1(
+                        ctx=ctx,
+                        qt_abs=qt_abs,
+                        step_pct=self.cfg.up_l1_step_pct,
+                        metric=self.cfg.metric,
+                        average=self.cfg.qt_avg,
+                        max_steps=100,
+                    )
+                elif mode == "l1_layer":
+                    pruner.prune_l1_per_layer(
                         ctx=ctx,
                         qt_abs=qt_abs,
                         step_pct=self.cfg.up_l1_step_pct,

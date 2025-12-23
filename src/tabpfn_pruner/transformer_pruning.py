@@ -13,6 +13,7 @@ from pruner_utils import PrunerUtils, TabPFNContext
 @dataclass
 class TransformerPruneReport:
     removed_indices: List[int]
+    removed_events: List[Dict[str, Any]]
     final_metric_value: float
     metric_name: str
     block_count: int
@@ -25,6 +26,7 @@ class PassthroughBlock(nn.Module):
         super().__init__()
 
         self.save_peak_mem_factor = getattr(template, "save_peak_mem_factor", 1.0)
+        self.removed_events: List[Dict[str, Any]] = []
 
         if template is not None:
             for attr in ("has_separate_parameters", "is_identity", "uses_positional_encoding"):
@@ -133,6 +135,7 @@ def prune_transformer_blocks(
     )
 
     removed: List[int] = []
+    removed_events: List[Dict[str, Any]] = []
     last_metric_value: Optional[float] = None
     last_metric_name: Optional[str] = None
     last_infer_time: float = 0.0
@@ -155,22 +158,45 @@ def prune_transformer_blocks(
 
             original: nn.Module = blocks[i]
             block_params = _count_total_params(original)
+
             blocks[i] = PassthroughBlock(template=original)
             pruned_params_cumulative += block_params
+
+            t0_i: float = time.perf_counter()
+            q_i = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
+            infer_time_i: float = time.perf_counter() - t0_i
+
+            removed_events.append({
+                "block_idx": int(i),
+                "weights_abs": PrunerUtils.get_current_weights_abs(backbone),
+                "weights_prunable": PrunerUtils.get_current_weights_prunable(backbone),
+                "structs_abs": PrunerUtils.get_current_structures_abs(backbone),
+                "structs_prunable": PrunerUtils.get_current_structures_prunable(backbone),
+                "t_infer": float(infer_time_i),
+                "Q": float(q_i.metric_value),
+            })
 
             print(
                 f"[REPLAY] Block {i} auf Passthrough gesetzt "
                 f"| Block-Parameter={block_params} "
-                f"| kumulativ geprunte Parameter={pruned_params_cumulative}",
+                f"| kumulativ geprunte Parameter={pruned_params_cumulative} "
+                f"| {q_i.metric_name.upper()}={q_i.metric_value:.4f} "
+                f"| t={infer_time_i:.3f}s",
             )
 
-        t0_replay: float = time.perf_counter()
-        q_replay = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
-        last_metric_value = q_replay.metric_value
-        last_metric_name = q_replay.metric_name
-        last_infer_time = time.perf_counter() - t0_replay
+        if removed_events:
+            last_metric_value = float(removed_events[-1]["Q"])
+            last_metric_name = str(removed_events[-1]["metric"])
+            last_infer_time = float(removed_events[-1]["t_infer"])
+            removed = [int(ev["block_idx"]) for ev in removed_events]
+        else:
+            t0_replay: float = time.perf_counter()
+            q_replay = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
+            last_metric_value = q_replay.metric_value
+            last_metric_name = q_replay.metric_name
+            last_infer_time = time.perf_counter() - t0_replay
+            removed = []
 
-        removed = [i for i in idx_list if 0 <= i < len(blocks)]
 
     else:
         candidate_indices: List[int] = [
@@ -214,6 +240,16 @@ def prune_transformer_blocks(
                         last_metric_name = q.metric_name
                         last_infer_time = infer_time
                         pruned_params_cumulative += block_params
+
+                        removed_events.append({
+                            "block_idx": int(i),
+                            "weights_abs": PrunerUtils.get_current_weights_abs(backbone),
+                            "weights_prunable": PrunerUtils.get_current_weights_prunable(backbone),
+                            "structs_abs": PrunerUtils.get_current_structures_abs(backbone),
+                            "structs_prunable": PrunerUtils.get_current_structures_prunable(backbone),
+                            "t_infer": float(infer_time),
+                            "Q": float(q.metric_value),
+                        })
 
                         print(
                             f"         -> entfernt ({q.metric_name.upper()} "
@@ -287,6 +323,7 @@ def prune_transformer_blocks(
 
     return TransformerPruneReport(
         removed_indices=sorted(set(removed)),
+        removed_events=removed_events,
         final_metric_value=float(last_metric_value),
         metric_name=last_metric_name,
         block_count=len(blocks),
@@ -306,6 +343,7 @@ class TransformerBlockPruner:
 
     def _reset_last_run(self) -> None:
         self.removed_indices = []
+        self.removed_events = []
         self.block_count = None
         self.final_metric_value = None
         self.metric_name = None
@@ -331,6 +369,7 @@ class TransformerBlockPruner:
         )
 
         self.removed_indices = list(report.removed_indices)
+        self.removed_events = list(report.removed_events)
         self.block_count = int(report.block_count)
         self.final_metric_value = float(report.final_metric_value)
         self.metric_name = report.metric_name

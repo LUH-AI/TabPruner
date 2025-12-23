@@ -10,6 +10,7 @@ from datetime import datetime
 from contextlib import contextmanager
 
 import torch
+import torch.nn as nn
 
 from cli_config import parse_args_to_config, RunConfig
 from pruner_pipeline import PipelineResult, PrunerPipeline
@@ -22,7 +23,7 @@ def get_project_root() -> str:
 
 
 def create_run_dir(project_root: str) -> tuple[str, str, str]:
-    base_dir = os.path.join(project_root, "runs")
+    base_dir = os.path.join(project_root, "artifacts", "runs")
     os.makedirs(base_dir, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
@@ -31,6 +32,7 @@ def create_run_dir(project_root: str) -> tuple[str, str, str]:
 
     log_path = os.path.join(run_dir, f"tabpfn_prune_log_{timestamp}.txt")
     return run_dir, log_path, timestamp
+
 
 
 @contextmanager
@@ -93,7 +95,9 @@ def prepare_context(cfg: RunConfig) -> tuple[TabPFNContext, int]:
     return ctx, base_nonzero
 
 
-def evaluate_baseline(ctx: TabPFNContext, cfg: RunConfig) -> tuple[QualityResult, float]:
+def evaluate_baseline(ctx: TabPFNContext, cfg: RunConfig) -> tuple[QualityResult, float, dict]:
+    backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
+
     t0 = time.perf_counter()
     base: QualityResult = PrunerUtils.compute_quality(
         ctx,
@@ -102,14 +106,27 @@ def evaluate_baseline(ctx: TabPFNContext, cfg: RunConfig) -> tuple[QualityResult
     )
     base_time = time.perf_counter() - t0
 
+    base_snapshot = {
+        "weights_abs": PrunerUtils.get_current_weights_abs(backbone),
+        "weights_prunable": PrunerUtils.get_current_weights_prunable(backbone),
+        "structs_abs": PrunerUtils.get_current_structures_abs(backbone),
+        "structs_prunable": PrunerUtils.get_current_structures_prunable(backbone),
+        "t_infer": float(base_time),
+        "Q": float(base.metric_value),
+    }
+
     qt_abs = base.metric_value * (1.0 - cfg.qt_pct / 100.0)
     print(
         f"{base.metric_name.upper()}0={base.metric_value:.4f} | "
         f"{base.metric_name.upper()}_abs={qt_abs:.4f} | "
-        f"t_infer_base={base_time:.3f}s"
+        f"t_infer_base={base_time:.3f}s | "
+        f"w_abs={base_snapshot['weights_abs']} | "
+        f"w_prunable={base_snapshot['weights_prunable']} | "
+        f"s_abs={base_snapshot['structs_abs']} | "
+        f"s_prunable={base_snapshot['structs_prunable']}"
     )
 
-    return base, qt_abs
+    return base, qt_abs, base_snapshot
 
 
 def run_pruning_pipeline(
@@ -189,7 +206,6 @@ def summarize_pipeline(pipeline: PipelineResult, base: QualityResult) -> None:
             )
 
     print()
-
     print(
         f"Final {base.metric_name.upper()}={pipeline.final_Q:.4f} | "
         f"t_infer_final={pipeline.final_infer_time_s:.3f}s"
@@ -229,14 +245,18 @@ def save_runner_config_if_needed(
     print(f"Runner-JSON gespeichert: {runner_path}")
 
 
-
 def save_checkpoints(
     pipeline: PipelineResult,
     run_dir: str,
     base_nonzero: int,
     base_metric_name: str,
 ) -> None:
+    checkpoints_dir = os.path.join(run_dir, "checkpoints")
+    os.makedirs(checkpoints_dir, exist_ok=True)
+
     for i, cp in enumerate(pipeline.checkpoints, start=1):
+        state = cp["state"]
+
         nonzero_cp = cp["nonzero"]
         if base_nonzero > 0:
             pct_pruned = 100.0 * (base_nonzero - nonzero_cp) / base_nonzero
@@ -251,15 +271,23 @@ def save_checkpoints(
             f"Quality={quality_pct:.2f}.pt"
         )
 
-        checkpoint_path = os.path.join(run_dir, fname)
-        torch.save(cp["state"], checkpoint_path)
+        checkpoint_path = os.path.join(checkpoints_dir, fname)
+
+        torch.save(state, checkpoint_path)
+
+        sparse_fname = fname.replace(".pt", "_sparse.pt")
+        sparse_path = os.path.join(checkpoints_dir, sparse_fname)
+
+        sparse_ckpt = PrunerUtils.state_dict_to_sparse_checkpoint(state)
+        torch.save(sparse_ckpt, sparse_path)
 
         print(
             f"Checkpoint gespeichert: {checkpoint_path} | "
             f"{base_metric_name.upper()}={cp['Q']:.4f} "
             f"({quality_pct:.2f}%) | "
             f"t_infer={cp['t_infer']:.3f}s | "
-            f"nonzero={nonzero_cp}"
+            f"nonzero={nonzero_cp}\n"
+            f"  -> Sparsity-Checkpoint: {sparse_path}"
         )
 
 
@@ -281,7 +309,7 @@ def main() -> None:
         print_run_header(cfg, timestamp, run_dir, log_path)
 
         ctx, base_nonzero = prepare_context(cfg)
-        base, qt_abs = evaluate_baseline(ctx, cfg)
+        base, qt_abs, _ = evaluate_baseline(ctx, cfg)
 
         pipeline_runner, pipeline = run_pruning_pipeline(cfg, ctx, qt_abs)
         summarize_pipeline(pipeline, base)
@@ -292,6 +320,7 @@ def main() -> None:
 
     print(f"Log-Datei erstellt: {log_path}")
     print(f"Alle Artefakte liegen in: {run_dir}")
+
 
 if __name__ == "__main__":
     main()

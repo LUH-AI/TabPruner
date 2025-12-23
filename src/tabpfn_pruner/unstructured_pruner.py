@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from pruner_utils import PrunerUtils, TabPFNContext
+import torch.nn.utils.prune as prune
 from enums import UPMode
 
 if TYPE_CHECKING:
@@ -81,12 +82,13 @@ class UnstructuredPruner:
             return None
         if self.last_run_mode == UPMode.L1:
             return "l1"
+        if self.last_run_mode == UPMode.L1_LAYER:
+            return "l1_layer"
         if self.last_run_mode == UPMode.RANDOM_FIXED:
             return "random_fixed"
         if self.last_run_mode == UPMode.RANDOM_INTERVALS:
             return "random_intervals"
         return None
-
 
     def to_runner_step_dict(self, step_index: int) -> Dict[str, Any]:
 
@@ -111,6 +113,207 @@ class UnstructuredPruner:
             "seed": self.best_seed,
             "intervals": interval_strings,
         }
+
+    @staticmethod    
+    def up_apply_pruning_by_global_indices(
+        params_to_prune: List[Tuple[nn.Module, str]],
+        numels_per_param: List[int],
+        global_indices: torch.Tensor,
+        *,
+        bake: bool = True,
+    ) -> int:
+        if global_indices.numel() == 0:
+            return 0
+
+        removed_total = 0
+        offset = 0
+
+        for (module, name), n in zip(params_to_prune, numels_per_param):
+            w: torch.Tensor = getattr(module, name)
+            end = offset + n
+
+            sel = (global_indices >= offset) & (global_indices < end)
+            if sel.any():
+                idx_local = (global_indices[sel] - offset).to(device=w.device)
+
+                mask = torch.ones_like(w, dtype=torch.float32).view(-1)
+                mask[idx_local] = 0.0
+                mask = mask.view_as(w)
+
+                with torch.no_grad():
+                    w_flat = w.detach().view(-1)
+                    removed_total += int((w_flat[idx_local] != 0).sum().item())
+
+                prune.custom_from_mask(module, name=name, mask=mask)
+
+                if bake:
+                    prune.remove(module, name)
+
+            offset = end
+
+        return int(removed_total)
+
+    def prune_l1_per_layer(
+        self,
+        ctx: TabPFNContext,
+        qt_abs: float,
+        metric: str,
+        average: str,
+        *,
+        step_pct: float,
+        max_steps: int,
+        bake_each_step: bool = True,
+    ) -> None:
+        self._reset_last_run()
+        self.last_run_mode = UPMode.L1_LAYER
+        self.step_pct = float(step_pct)
+        self.max_steps = int(max_steps)
+
+        clf = ctx.clf
+        backbone = PrunerUtils.find_backbone_in_classifier(clf)
+        base_state = PrunerUtils.snapshot_state_dict(backbone)
+
+        total_params_before: int = sum(p.numel() for p in backbone.parameters())
+
+        params_to_prune_init = PrunerUtils.collect_prunable_params(backbone)
+        prunable_before = PrunerUtils.remaining_active_weights(params_to_prune_init)
+        self.prunable_before = int(prunable_before)
+
+        Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
+        nonzero0 = PrunerUtils.count_nonzero_params(backbone)
+        self.history.append((0.0, float(Q0), int(nonzero0)))
+
+        print(
+            f"[UP-L1-PER-LAYER] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
+            f"t={t0:.3f}s | nonzero={nonzero0} | prunable_nonzero={prunable_before}"
+        )
+
+        best_Q: float = float(Q0)
+        best_t: float = float(t0)
+        best_step_label: float = 0.0
+        last_good_state: dict = base_state
+
+        def _apply_l1_step_per_layer(frac: float) -> int:
+            removed_total = 0
+
+            params = PrunerUtils.collect_prunable_params(backbone)
+            if not params:
+                return 0
+
+            for module, name in params:
+                w: torch.Tensor = getattr(module, name)
+                if not isinstance(w, torch.Tensor) or w.numel() == 0:
+                    continue
+
+                w_det = w.detach()
+                w_flat = w_det.view(-1)
+
+                active_idx = (w_flat != 0).nonzero(as_tuple=False).view(-1)
+                num_active = int(active_idx.numel())
+                if num_active <= 0:
+                    continue
+
+                k = int(num_active * frac)
+                if k <= 0:
+                    k = 1
+                if k > num_active:
+                    k = num_active
+
+                abs_active = w_flat[active_idx].abs()
+                _, local_sel = torch.topk(abs_active, k=k, largest=False)
+                prune_idx = active_idx[local_sel]
+
+                mask = torch.ones_like(w_det, dtype=torch.float32).view(-1)
+                mask[prune_idx] = 0.0
+                mask = mask.view_as(w_det).to(device=w.device)
+
+                before = int((w_flat[prune_idx] != 0).sum().item())
+                removed_total += before
+
+                prune.custom_from_mask(module, name=name, mask=mask)
+
+                if bake_each_step:
+                    prune.remove(module, name)
+
+            return int(removed_total)
+
+        step_idx = 1
+        while step_idx <= max_steps:
+            frac = max(0.0, min(1.0, step_pct / 100.0))
+
+            removed = _apply_l1_step_per_layer(frac=frac)
+            if removed < 1:
+                print(
+                    f"[UP-L1-PER-LAYER] Schritt {step_idx} "
+                    f"(+= {step_pct:.1f}% pro Layer vom aktiven Rest): "
+                    "keine zusätzlichen Gewichte entfernt"
+                )
+                break
+
+            Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
+            nonzero = PrunerUtils.count_nonzero_params(backbone)
+            label_pct = step_idx * step_pct
+            self.history.append((float(label_pct), float(Qn), int(nonzero)))
+
+            print(
+                f"[UP-L1-PER-LAYER] Schritt {step_idx} "
+                f"(+= {step_pct:.1f}% pro Layer) -> "
+                f"removed={removed} | Q={Qn:.4f} | t={dt:.3f}s | nonzero={nonzero}"
+            )
+
+            if Qn >= qt_abs:
+                best_Q = float(Qn)
+                best_t = float(dt)
+                best_step_label = float(label_pct)
+                last_good_state = PrunerUtils.snapshot_state_dict(backbone)
+                step_idx += 1
+                continue
+            else:
+                print(f"[UP-L1-PER-LAYER] Überlauf bei Schritt {step_idx} -> Rollback")
+                backbone.load_state_dict(last_good_state)
+                break
+
+        backbone.load_state_dict(last_good_state)
+
+        nonzero_final = PrunerUtils.count_nonzero_params(backbone)
+        self.last_state = last_good_state
+        self.last_Q = float(best_Q)
+        self.last_t = float(best_t)
+        self.last_nonzero = int(nonzero_final)
+
+        params_to_prune_final = PrunerUtils.collect_prunable_params(backbone)
+        prunable_after = PrunerUtils.remaining_active_weights(params_to_prune_final)
+        self.prunable_after = int(prunable_after)
+
+        pruned_prunable = int(prunable_before - prunable_after)
+        self.pruned_prunable = int(pruned_prunable)
+
+        if prunable_before > 0:
+            self.pct_pruned_prunable = 100.0 * pruned_prunable / prunable_before
+        else:
+            self.pct_pruned_prunable = 0.0
+
+        if total_params_before > 0:
+            self.pct_pruned_total = 100.0 * pruned_prunable / total_params_before
+        else:
+            self.pct_pruned_total = 0.0
+
+        effective_steps = int(best_step_label / step_pct) if step_pct > 0 else 0
+        self.effective_steps = int(effective_steps)
+
+        self.last_label = (
+            f"UP-L1-PER-LAYER({step_pct:.0f}% pro Layer ×≈{effective_steps})"
+            if step_pct > 0
+            else "UP-L1-PER-LAYER"
+        )
+
+        print(
+            f"[UP-L1-PER-LAYER] Zwischenstand: geprunte prunable-Parameter="
+            f"{pruned_prunable} von {prunable_before} "
+            f"({self.pct_pruned_prunable:.2f}% der prunebaren, "
+            f"{self.pct_pruned_total:.2f}% aller Parameter)"
+        )
+
 
     def prune_l1(
         self,
@@ -1079,37 +1282,13 @@ class UnstructuredPruner:
                     f"-> {cnt} Gewichte"
                 )
 
-        def zero_by_global_indices(global_indices: torch.Tensor) -> int:
-            if global_indices.numel() == 0:
-                return 0
-            removed = 0
-            with torch.no_grad():
-                offset_inner = 0
-                global_sorted, _ = torch.sort(global_indices)
-                ptr = 0
-                n_global = int(global_sorted.numel())
-
-                for (module, name), n_elements in zip(params_to_prune, numels_per_param):
-                    if ptr >= n_global:
-                        break
-                    w = getattr(module, name)
-                    flat = w.view(-1)
-
-                    start = offset_inner
-                    end = offset_inner + n_elements
-
-                    mask = (global_sorted >= start) & (global_sorted < end)
-                    local_idx = global_sorted[mask] - start
-                    if local_idx.numel() > 0:
-                        removed += int(local_idx.numel())
-                        flat[local_idx] = 0.0
-
-                    offset_inner += n_elements
-
-            return removed
-
         backbone.load_state_dict(base_state)
-        removed_this = zero_by_global_indices(global_indices)
+        _ = UnstructuredPruner.up_apply_pruning_by_global_indices(
+            params_to_prune=params_to_prune,
+            numels_per_param=numels_per_param,
+            global_indices=global_indices,
+            bake=True,
+        )
 
         Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero = PrunerUtils.count_nonzero_params(backbone)

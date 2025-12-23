@@ -83,6 +83,8 @@ def _parse_up_mode(raw: str) -> UPMode:
 
     if m == "l1":
         return UPMode.L1
+    if m == "l1_layer":
+        return UPMode.L1_LAYER
     if m == "random_fixed":
         return UPMode.RANDOM_FIXED
     if m == "random_intervals":
@@ -145,10 +147,6 @@ def _parse_iterations(raw: str) -> int:
 
 
 def _parse_pruners(raw: str) -> List[str]:
-    """
-    Erwartet eine kommaseparierte Liste wie "tbp,up,sp" und gibt
-    eine Liste ohne Duplikate zurück, z. B. ["tbp", "up", "sp"].
-    """
     if raw is None:
         raise argparse.ArgumentTypeError("pruner darf nicht None sein.")
 
@@ -386,7 +384,7 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         type=_parse_up_mode,
         help=(
             "Unstructured-Pruning-Modus: "
-            "l1, random_fixed oder random_intervals "
+            "l1, l1_layer random_fixed oder random_intervals "
             "(Standard: random_intervals)."
         ),
     )
