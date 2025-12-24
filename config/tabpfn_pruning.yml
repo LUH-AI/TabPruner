@@ -11,7 +11,7 @@ PY_EXPERIMENTER:
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
 
-        openml_id: { type: INT, values: [37] }
+        openml_id: { type: INT, values: [31] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric: { type: VARCHAR(20), values: ["f1"] }
