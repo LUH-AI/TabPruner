@@ -1,0 +1,75 @@
+PY_EXPERIMENTER:
+  n_jobs: 1
+
+  Database:
+    provider: sqlite
+    database: artifacts/db/tabpfn_pruning_db
+
+    table:
+      name: tabpfn_pruning
+
+      keyfields:
+        run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
+
+        openml_id: { type: INT, values: [37] }
+        target_col: { type: VARCHAR(200), values: [null] }
+
+        metric: { type: VARCHAR(20), values: ["f1"] }
+        qt_pct: { type: DOUBLE, values: [10.0] }
+        qt_avg: { type: VARCHAR(20), values: ["macro"] }
+        test_size: { type: DOUBLE, values: [0.2] }
+
+        iterations: { type: INT, values: [20] }
+        pruners: { type: VARCHAR(50), values: ["tbp,up,sp"] }
+
+        up_mode: { type: VARCHAR(50), values: ["random_intervals"] }
+        up_l1_step_pct: { type: DOUBLE, values: [10.0] }
+        up_num_intervals: { type: INT, values: [10] }
+        up_num_seeds: { type: INT, values: [5] }
+        up_attempts_per_width: { type: INT, values: [5] }
+
+        sp_num_intervals: { type: INT, values: [10] }
+        sp_num_seeds: { type: INT, values: [5] }
+        sp_attempts_per_width: { type: INT, values: [5] }
+
+      resultfields:
+        final_Q: DOUBLE
+        final_infer_time_s: DOUBLE
+        iterations_done: INT
+
+    logtables:
+      base_snapshot:
+
+        weights_abs: BIGINT
+        weights_prunable: BIGINT
+        structs_abs: BIGINT
+        structs_prunable: BIGINT
+
+        t_infer: DOUBLE
+        Q: DOUBLE
+
+      pipeline_steps:
+        step: INT
+        kind: VARCHAR(10)
+        mode: VARCHAR(50)
+        seed: BIGINT
+        intervals_json: TEXT
+
+        weights_abs: BIGINT
+        weights_prunable: BIGINT
+        structs_abs: BIGINT
+        structs_prunable: BIGINT
+
+        t_infer: DOUBLE
+        Q: DOUBLE
+
+      tbp_removed_blocks:
+        block_index: INT
+
+        weights_abs: BIGINT
+        weights_prunable: BIGINT
+        structs_abs: BIGINT
+        structs_prunable: BIGINT
+
+        t_infer: DOUBLE
+        Q: DOUBLE

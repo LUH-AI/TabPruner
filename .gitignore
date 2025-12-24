@@ -208,5 +208,5 @@ __marimo__/
 runs/
 log/
 *.pt
+*.csv
 artifacts/
-config/
