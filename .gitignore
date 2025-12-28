@@ -210,3 +210,5 @@ log/
 *.pt
 *.csv
 artifacts/
+*.ipynb_checkpoints
+*.db
