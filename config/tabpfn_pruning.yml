@@ -11,19 +11,18 @@ PY_EXPERIMENTER:
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
 
-        openml_id: { type: INT, values: [37] }
+        openml_id: { type: INT, values: [1462] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric: { type: VARCHAR(20), values: ["f1"] }
         qt_pct: { type: DOUBLE, values: [10.0] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
         test_size: { type: DOUBLE, values: [0.2] }
+        pipeline_order: { type: VARCHAR(50), values: ["sp,up"] }
 
-        iterations: { type: INT, values: [20] }
-        pruners: { type: VARCHAR(50), values: ["tbp,up,sp"] }
+        iterations: { type: INT, values: [100] }
+        pruners: { type: VARCHAR(50), values: ["tbp,sp,up"] }
 
-        up_mode: { type: VARCHAR(50), values: ["random_intervals"] }
-        up_l1_step_pct: { type: DOUBLE, values: [10.0] }
         up_num_intervals: { type: INT, values: [10] }
         up_num_seeds: { type: INT, values: [5] }
         up_attempts_per_width: { type: INT, values: [5] }
@@ -44,6 +43,9 @@ PY_EXPERIMENTER:
         weights_prunable: BIGINT
         structs_abs: BIGINT
         structs_prunable: BIGINT
+        weights_active_abs: BIGINT
+        structs_active_abs: BIGINT
+
 
         t_infer: DOUBLE
         Q: DOUBLE
@@ -51,7 +53,6 @@ PY_EXPERIMENTER:
       pipeline_steps:
         step: INT
         kind: VARCHAR(10)
-        mode: VARCHAR(50)
         seed: BIGINT
         intervals_json: TEXT
 
@@ -59,6 +60,8 @@ PY_EXPERIMENTER:
         weights_prunable: BIGINT
         structs_abs: BIGINT
         structs_prunable: BIGINT
+        weights_active_abs: BIGINT
+        structs_active_abs: BIGINT
 
         t_infer: DOUBLE
         Q: DOUBLE
@@ -70,6 +73,8 @@ PY_EXPERIMENTER:
         weights_prunable: BIGINT
         structs_abs: BIGINT
         structs_prunable: BIGINT
+        weights_active_abs: BIGINT
+        structs_active_abs: BIGINT
 
         t_infer: DOUBLE
         Q: DOUBLE

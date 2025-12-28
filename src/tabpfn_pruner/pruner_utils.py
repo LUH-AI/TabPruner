@@ -29,7 +29,6 @@ class TabPFNContext:
     y_val: np.ndarray
     target_used: str
     device: str
-    n_passes: int
 
 
 @dataclass
@@ -71,7 +70,6 @@ class PrunerUtils:
         test_size: float = 0.2,
         random_state: int = 42,
         device: Optional[str] = None,
-        n_passes: Optional[int] = None,
     ) -> TabPFNContext:
         t0: float = time.perf_counter()
 
@@ -95,9 +93,6 @@ class PrunerUtils:
         print(f"Train: {X_train.shape[0]} | Val: {X_val.shape[0]}")
 
         dev: str = PrunerUtils._resolve_device(device)
-        if n_passes is None:
-            n_passes = 1 if dev == "cpu" else 8
-        print(f"Device: {dev} | Ensembling-Durchläufe (für compute_quality): {n_passes}")
 
         clf: TabPFNClassifier = TabPFNClassifier(
             device=dev, 
@@ -116,8 +111,7 @@ class PrunerUtils:
             X_val=X_val,
             y_val=y_val,
             target_used=target_used,
-            device=dev,
-            n_passes=int(n_passes),
+            device=dev
         )
 
     def compute_quality(
@@ -129,11 +123,7 @@ class PrunerUtils:
         if m not in SUPPORTED_METRICS:
             raise ValueError(f"Unbekannte Metrik: {m}. Erlaubt: {sorted(SUPPORTED_METRICS)}")
 
-        if ctx.n_passes <= 1:
-            y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
-        else:
-            probas: list[np.ndarray] = [ctx.clf.predict_proba(ctx.X_val) for _ in range(ctx.n_passes)]
-            y_proba = np.mean(probas, axis=0)
+        y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
 
         y_true: np.ndarray = ctx.y_val
         y_pred: np.ndarray = np.argmax(y_proba, axis=1)
@@ -299,6 +289,28 @@ class PrunerUtils:
                 params.append((module, "weight"))
 
         return params
+    
+    @staticmethod
+    def get_current_weights_active_abs(backbone: nn.Module) -> int:
+        return int(PrunerUtils.count_nonzero_params(backbone))
+
+    @staticmethod
+    def _collect_all_linear_modules(backbone: nn.Module) -> List[nn.Linear]:
+        modules: List[nn.Linear] = []
+        for _, module in backbone.named_modules():
+            if isinstance(module, nn.Linear) and hasattr(module, "weight"):
+                modules.append(module)
+        return modules
+
+    @staticmethod
+    def get_current_structures_active_abs(backbone: nn.Module) -> int:
+        modules = PrunerUtils._collect_all_linear_modules(backbone)
+        total_active = 0
+        with torch.no_grad():
+            for m in modules:
+                total_active += PrunerUtils._remaining_active_outputs_for_module(m)
+        return int(total_active)
+
 
     @staticmethod
     def print_prunable_weights(backbone: nn.Module) -> None:
@@ -348,26 +360,6 @@ class PrunerUtils:
         for module, name in params_to_prune:
             if hasattr(module, f"{name}_mask"):
                 prune.remove(module, name)
-
-    @staticmethod
-    def get_weights_by_size(
-        backbone: nn.Module,
-        params_to_prune: List[Tuple[nn.Module, str]],
-        k: int,
-    ) -> int:
-        remaining_before: int = PrunerUtils.remaining_active_weights(params_to_prune)
-
-        prune.global_unstructured(
-            params_to_prune,
-            pruning_method=prune.L1Unstructured,
-            amount=k,
-        )
-        PrunerUtils.bake_pruning(params_to_prune)
-
-        new_params: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
-        remaining_after: int = PrunerUtils.remaining_active_weights(new_params)
-        removed: int = int(remaining_before - remaining_after)
-        return removed
 
     @staticmethod
     def get_weights_by_seed(
@@ -431,13 +423,7 @@ class PrunerUtils:
     
     @staticmethod
     def compute_val_proba(ctx: TabPFNContext) -> np.ndarray:
-        if ctx.n_passes <= 1:
-            y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
-        else:
-            probas: list[np.ndarray] = [
-                ctx.clf.predict_proba(ctx.X_val) for _ in range(int(ctx.n_passes))
-            ]
-            y_proba = np.mean(probas, axis=0)
+        y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
 
         return np.asarray(y_proba, dtype=float)
     
@@ -482,14 +468,10 @@ class PrunerUtils:
         }
         tensors: Dict[str, Any] = out["tensors"]
 
-        print(
-            f"[SPARSE-CKPT] Regel: nz_frac ≤ {sparsify_if_nz_frac_leq*100:.1f}% → SPARSE, sonst DENSE"
-        )
 
         for k, v in sd.items():
             if not torch.is_tensor(v):
                 tensors[k] = {"non_tensor": True, "value": v}
-                print(f"[SPARSE-CKPT] {k}: non-tensor → SKIP")
                 continue
 
             t = v.detach().cpu()
@@ -498,7 +480,6 @@ class PrunerUtils:
 
             if t.numel() == 0:
                 tensors[k] = {"shape": shape, "dtype": dtype_str, "is_empty": True}
-                print(f"[SPARSE-CKPT] {k}: empty tensor {shape} → EMPTY")
                 continue
 
             flat = t.reshape(-1)
@@ -508,7 +489,6 @@ class PrunerUtils:
 
             if nnz == 0:
                 tensors[k] = {"shape": shape, "dtype": dtype_str, "all_zero": True}
-                print(f"[SPARSE-CKPT] {k}: {shape} nnz=0 (0.00%) → ALL_ZERO")
                 continue
 
             nz_frac = nnz / n
@@ -523,10 +503,6 @@ class PrunerUtils:
                     "n": n,
                     "nz_frac": float(nz_frac),
                 }
-                print(
-                    f"[SPARSE-CKPT] {k}: {shape} nnz={nnz}/{n} "
-                    f"({nz_frac*100:.2f}%) > {sparsify_if_nz_frac_leq*100:.1f}% → DENSE"
-                )
                 continue
 
             vals = flat[idx]
@@ -540,11 +516,6 @@ class PrunerUtils:
                 "n": n,
                 "nz_frac": float(nz_frac),
             }
-
-            print(
-                f"[SPARSE-CKPT] {k}: {shape} nnz={nnz}/{n} "
-                f"({nz_frac*100:.2f}%) ≤ {sparsify_if_nz_frac_leq*100:.1f}% → SPARSE"
-            )
 
         return out
     

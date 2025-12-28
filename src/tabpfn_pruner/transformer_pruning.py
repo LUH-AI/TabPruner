@@ -172,6 +172,8 @@ def prune_transformer_blocks(
                 "weights_prunable": PrunerUtils.get_current_weights_prunable(backbone),
                 "structs_abs": PrunerUtils.get_current_structures_abs(backbone),
                 "structs_prunable": PrunerUtils.get_current_structures_prunable(backbone),
+                "weights_active_abs": PrunerUtils.get_current_weights_active_abs(backbone),
+                "structs_active_abs": PrunerUtils.get_current_structures_active_abs(backbone),
                 "t_infer": float(infer_time_i),
                 "Q": float(q_i.metric_value),
             })
@@ -247,6 +249,8 @@ def prune_transformer_blocks(
                             "weights_prunable": PrunerUtils.get_current_weights_prunable(backbone),
                             "structs_abs": PrunerUtils.get_current_structures_abs(backbone),
                             "structs_prunable": PrunerUtils.get_current_structures_prunable(backbone),
+                            "weights_active_abs": PrunerUtils.get_current_weights_active_abs(backbone),
+                            "structs_active_abs": PrunerUtils.get_current_structures_active_abs(backbone),
                             "t_infer": float(infer_time),
                             "Q": float(q.metric_value),
                         })

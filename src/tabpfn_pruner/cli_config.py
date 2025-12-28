@@ -6,10 +6,7 @@ import argparse
 import json
 import os
 
-from enums import UPMode
-
 SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
-SUPPORTED_UP_MODES: Set[str] = {"l1", "random_fixed", "random_intervals"}
 SUPPORTED_QT_AVG: Set[str] = {"micro", "macro"}
 
 SUPPORTED_PRUNERS: Set[str] = {"tbp", "up", "sp"}
@@ -26,7 +23,6 @@ class PrunedTransformerBlocks:
 class UpSpStep:
     step: int
     kind: str
-    mode: Optional[str]
     seed: int
     intervals: List[str]
 
@@ -40,8 +36,6 @@ class RunConfig:
 
     iterations: Optional[int] = None
 
-    up_mode: UPMode = UPMode.RANDOM_INTERVALS
-    up_l1_step_pct: float = 10.0
     up_num_intervals: int = 10
     up_num_seeds: int = 5
     up_attempts_per_width: int = 5
@@ -60,10 +54,38 @@ class RunConfig:
 
     pruners: List[str] = field(default_factory=lambda: DEFAULT_PRUNERS.copy())
 
+    pipeline_order: Optional[str] = None
+
     @property
     def has_explicit_pipeline(self) -> bool:
         return self.up_sp_pipeline is not None
 
+
+def parse_pipeline_order(raw: Optional[str]) -> Optional[List[str]]:
+    if raw is None:
+        return None
+
+    s = str(raw).strip()
+    if not s:
+        return None
+
+    parts = [p.strip().lower() for p in s.split(",") if p.strip()]
+    if not parts:
+        return None
+
+    allowed = {"sp", "up"}
+    for p in parts:
+        if p not in allowed:
+            raise argparse.ArgumentTypeError(
+                f"Unbekannter Eintrag in pipeline_order: {p}. Erlaubt: sp, up"
+            )
+
+    if len(set(parts)) != len(parts):
+        raise argparse.ArgumentTypeError(
+            "pipeline_order darf keine Duplikate enthalten (z.B. 'sp,sp')."
+        )
+
+    return parts
 
 def _parse_metric(raw: str) -> str:
     m = raw.strip().lower()
@@ -72,25 +94,6 @@ def _parse_metric(raw: str) -> str:
             f"Unbekannte Metrik: {m}. Erlaubt: {sorted(SUPPORTED_METRICS)}"
         )
     return m
-
-
-def _parse_up_mode(raw: str) -> UPMode:
-    m = raw.strip().lower()
-    if m not in SUPPORTED_UP_MODES:
-        raise argparse.ArgumentTypeError(
-            f"Unbekannter up_mode: {m}. Erlaubt: {sorted(SUPPORTED_UP_MODES)}"
-        )
-
-    if m == "l1":
-        return UPMode.L1
-    if m == "l1_layer":
-        return UPMode.L1_LAYER
-    if m == "random_fixed":
-        return UPMode.RANDOM_FIXED
-    if m == "random_intervals":
-        return UPMode.RANDOM_INTERVALS
-
-    raise argparse.ArgumentTypeError(f"Unbekannter up_mode: {m}")
 
 
 def _parse_qt_avg(raw: str) -> str:
@@ -204,14 +207,6 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
     else:
         iterations = _parse_iterations(str(iterations_raw))
 
-    up_mode_raw = get_opt("up_mode", "random_intervals")
-    if isinstance(up_mode_raw, UPMode):
-        up_mode = up_mode_raw
-    else:
-        up_mode = _parse_up_mode(str(up_mode_raw))
-
-    up_l1_step_pct = float(get_opt("up_l1_step_pct", 10.0))
-
     up_num_intervals = _parse_num_seeds(
         str(get_opt("up_num_intervals", 10)), "up_num_intervals"
     )
@@ -237,6 +232,12 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
 
     test_size = _parse_test_size(str(get_opt("test_size", 0.2)))
 
+    pipeline_order = params.get("pipeline_order", None)
+    if pipeline_order is not None:
+        pipeline_order = [str(x).strip().lower() for x in pipeline_order if str(x).strip()]
+        if len(pipeline_order) == 0:
+            pipeline_order = None
+
     pruners_raw = get_opt("pruners", None)
     if pruners_raw is None:
         pruners_cfg = DEFAULT_PRUNERS.copy()
@@ -256,40 +257,45 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
         )
 
     up_sp_pipeline_cfg: Optional[List[UpSpStep]] = None
+    
     if "up_sp_pipeline" in data and data["up_sp_pipeline"] is not None:
         steps_raw = data["up_sp_pipeline"]
         steps: List[UpSpStep] = []
-        for entry in steps_raw:
-            step = int(entry.get("step", len(steps) + 1))
-            kind = str(entry.get("kind", "")).lower()
-            mode = entry.get("mode")
 
-            raw_seed = entry.get("seed", None)
-            if raw_seed is None:
-                seed: Optional[int] = None
-            else:
-                seed = int(raw_seed)
+        for i, entry in enumerate(steps_raw, start=1):
+            step = int(entry.get("step", i))
 
-            intervals = [str(x) for x in entry.get("intervals", [])]
+            if "kind" not in entry or entry["kind"] is None or str(entry["kind"]).strip() == "":
+                raise ValueError(f"Missing 'kind' in up_sp_pipeline entry (step={step}).")
+            kind = str(entry["kind"]).strip().lower()
+
+            if "seed" not in entry or entry["seed"] is None or str(entry["seed"]).strip() == "":
+                raise ValueError(f"Missing 'seed' in up_sp_pipeline entry (step={step}, kind={kind}).")
+            seed = int(entry["seed"])
+
+            if "intervals" not in entry or entry["intervals"] is None:
+                raise ValueError(f"Missing 'intervals' in up_sp_pipeline entry (step={step}, kind={kind}).")
+            intervals = [str(x) for x in entry["intervals"]]
+
             steps.append(
                 UpSpStep(
                     step=step,
                     kind=kind,
-                    mode=mode,
                     seed=seed,
                     intervals=intervals,
                 )
             )
+
         up_sp_pipeline_cfg = steps
+
 
     cfg = RunConfig(
         openml_id=openml_id,
         metric=metric,
         qt_pct=qt_pct,
         target_col=target_col,
+        pipeline_order=pipeline_order,
         iterations=iterations,
-        up_mode=up_mode,
-        up_l1_step_pct=up_l1_step_pct,
         up_num_intervals=up_num_intervals,
         up_num_seeds=up_num_seeds,
         up_attempts_per_width=up_attempts_per_width,
@@ -368,6 +374,13 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
     )
 
     parser.add_argument(
+        "--pipeline-order",
+        type=parse_pipeline_order,
+        default=None,
+        help="Feste Reihenfolge als CSV, z.B. 'sp,up' oder 'up,sp'. Leer => search."
+    )
+
+    parser.add_argument(
         "--pruner",
         type=_parse_pruners,
         default="tbp,up,sp",
@@ -378,22 +391,6 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         ),
     )
 
-    parser.add_argument(
-        "--up-mode",
-        default=UPMode.RANDOM_INTERVALS,
-        type=_parse_up_mode,
-        help=(
-            "Unstructured-Pruning-Modus: "
-            "l1, l1_layer random_fixed oder random_intervals "
-            "(Standard: random_intervals)."
-        ),
-    )
-    parser.add_argument(
-        "--up-l1-step-pct",
-        type=float,
-        default=10.0,
-        help="Schrittweite in Prozent für L1-UP (Teiler von 100, Standard: 10.0).",
-    )
     parser.add_argument(
         "--up-num-intervals",
         type=lambda s: _parse_num_seeds(s, "--up-num-intervals"),
@@ -483,9 +480,8 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         metric=args.metric,
         qt_pct=args.qt_pct,
         target_col=args.target_col,
+        pipeline_order=args.pipeline_order,
         iterations=args.iterations,
-        up_mode=args.up_mode,
-        up_l1_step_pct=float(args.up_l1_step_pct),
         up_num_intervals=int(args.up_num_intervals),
         up_num_seeds=int(args.up_num_seeds),
         up_attempts_per_width=int(args.up_attempts_per_width),
@@ -508,7 +504,6 @@ __all__ = [
     "UpSpStep",
     "parse_args_to_config",
     "SUPPORTED_METRICS",
-    "SUPPORTED_UP_MODES",
     "SUPPORTED_QT_AVG",
     "SUPPORTED_PRUNERS",
 ]

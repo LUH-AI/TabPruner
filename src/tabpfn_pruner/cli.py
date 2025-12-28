@@ -80,7 +80,6 @@ def prepare_context(cfg: RunConfig) -> tuple[TabPFNContext, int]:
         test_size=cfg.test_size,
         random_state=42,
         device=None,
-        n_passes=None,
     )
 
     backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
@@ -111,6 +110,8 @@ def evaluate_baseline(ctx: TabPFNContext, cfg: RunConfig) -> tuple[QualityResult
         "weights_prunable": PrunerUtils.get_current_weights_prunable(backbone),
         "structs_abs": PrunerUtils.get_current_structures_abs(backbone),
         "structs_prunable": PrunerUtils.get_current_structures_prunable(backbone),
+        "weights_active_abs": PrunerUtils.get_current_weights_active_abs(backbone),
+        "structs_active_abs": PrunerUtils.get_current_structures_active_abs(backbone),
         "t_infer": float(base_time),
         "Q": float(base.metric_value),
     }
