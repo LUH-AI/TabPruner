@@ -22,7 +22,6 @@ class UnstructuredPruner:
         self.last_nonzero: Optional[int] = None
         self.last_label: Optional[str] = None
 
-        self.history: List[Tuple[float, float, int]] = []
         self.prunable_before: Optional[int] = None
         self.prunable_after: Optional[int] = None
         self.pruned_prunable: Optional[int] = None
@@ -54,7 +53,6 @@ class UnstructuredPruner:
         self.last_top_level_success = False
         self.last_had_multi_candidate = False
 
-        self.history = []
         self.prunable_before = None
         self.prunable_after = None
         self.pruned_prunable = None
@@ -162,7 +160,6 @@ class UnstructuredPruner:
         base_state = PrunerUtils.snapshot_state_dict(backbone)
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0 = PrunerUtils.count_nonzero_params(backbone)
-        self.history.append((0.0, Q0, nonzero0))
 
         print(
             f"[UP-RAND-INT] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
@@ -201,11 +198,13 @@ class UnstructuredPruner:
         if total_elems == 0:
             print("[UP-RAND-INT] Keine Parameter-Elemente in den prunebaren Gewichten.")
             backbone.load_state_dict(base_state)
+
             self.last_state = base_state
             self.last_Q = Q0
             self.last_t = t0
             self.last_nonzero = nonzero0
             self.last_label = "UP-RAND-INT(width≈0.0%, base)"
+
             self.total_prunable_before = total_prunable_before
             self.total_prunable_after = total_prunable_before
             self.pruned_prunable = 0
@@ -230,11 +229,13 @@ class UnstructuredPruner:
         if num_active == 0:
             print("[UP-RAND-INT] Keine aktiven (nonzero) prunebaren Gewichte vorhanden.")
             backbone.load_state_dict(base_state)
+
             self.last_state = base_state
             self.last_Q = Q0
             self.last_t = t0
             self.last_nonzero = nonzero0
             self.last_label = "UP-RAND-INT(width≈0.0%, base)"
+
             self.total_prunable_before = total_prunable_before
             self.total_prunable_after = 0
             self.pruned_prunable = total_prunable_before
@@ -275,7 +276,6 @@ class UnstructuredPruner:
         best_t: float = t0
         best_pct: float = 0.0
         best_seed: Optional[int] = None
-        best_nonzero: int = nonzero0
         best_width_pct: float = 100.0
 
         any_seed_worked = False
@@ -320,31 +320,11 @@ class UnstructuredPruner:
                     f"(Breite {top_width_pct:.3f}%)"
                 )
 
-            backbone.load_state_dict(base_state)
-
-            gen = torch.Generator()
-            gen.manual_seed(seed)
-            perm = torch.randperm(num_active, generator=gen)
-
-            accepted_active_mask = torch.zeros(num_active, dtype=torch.bool)
-            accepted_intervals_for_seed: List[Tuple[float, float]] = []
-
-            effective_top_intervals = min(num_intervals, num_active)
-            if effective_top_intervals <= 0:
-                print("[UP-RAND-INT] Keine sinnvollen Top-Level-Intervalle möglich (0 Gewichte?).")
-                continue
-
-            top_width_pct = 100.0 / float(effective_top_intervals)
-            self.interval_width_start_pct = float(top_width_pct)
-
             last_good_state_for_seed: dict = base_state
             last_good_Q_for_seed: float = Q0
             last_good_t_for_seed: float = t0
             last_good_pct_for_seed: float = 0.0
-            last_good_nonzero_for_seed: int = nonzero0
             last_good_width_for_seed: float = float(top_width_pct)
-
-            top_level_success_for_this_seed: bool = False
 
             def explore_range(
                 start_pct: float,
@@ -358,9 +338,7 @@ class UnstructuredPruner:
                 nonlocal last_good_Q_for_seed
                 nonlocal last_good_t_for_seed
                 nonlocal last_good_pct_for_seed
-                nonlocal last_good_nonzero_for_seed
                 nonlocal last_good_width_for_seed
-                nonlocal top_level_success_for_this_seed
                 nonlocal top_level_any_success
 
                 if width_pct <= 0.0:
@@ -413,12 +391,8 @@ class UnstructuredPruner:
                     _ = zero_by_global_indices(candidate_global_indices)
 
                     Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
-                    nonzero = PrunerUtils.count_nonzero_params(backbone)
-                    self.history.append((current_end, Qn, nonzero))
 
-                    remaining_prunable = PrunerUtils.remaining_active_weights(
-                        PrunerUtils.collect_prunable_params(backbone)
-                    )
+                    remaining_prunable = PrunerUtils.remaining_active_weights(params_to_prune)
 
                     cumulative_pruned = total_prunable_before - remaining_prunable
                     if total_prunable_before > 0:
@@ -439,7 +413,6 @@ class UnstructuredPruner:
                             "start": float(current_start),
                             "end": float(current_end),
                             "Q": float(Qn),
-                            "nonzero": float(nonzero),
                         }
                     )
 
@@ -448,15 +421,14 @@ class UnstructuredPruner:
                         accepted_intervals_for_seed.append(
                             (float(current_start), float(current_end))
                         )
+
                         last_good_state_for_seed = PrunerUtils.snapshot_state_dict(backbone)
                         last_good_Q_for_seed = Qn
                         last_good_t_for_seed = dt
                         last_good_pct_for_seed = current_end
-                        last_good_nonzero_for_seed = nonzero
                         last_good_width_for_seed = width_pct
 
                         if depth == 0:
-                            top_level_success_for_this_seed = True
                             top_level_any_success = True
 
                     current_start = current_end
@@ -472,9 +444,7 @@ class UnstructuredPruner:
                 if not candidates:
                     return
 
-                intervals_stats_sorted = sorted(
-                    candidates, key=lambda d: d["Q"], reverse=True
-                )
+                intervals_stats_sorted = sorted(candidates, key=lambda d: d["Q"], reverse=True)
 
                 for info in intervals_stats_sorted:
                     if len(accepted_intervals_for_seed) >= min_intervals:
@@ -522,14 +492,12 @@ class UnstructuredPruner:
                 best_t = last_good_t_for_seed
                 best_pct = last_good_pct_for_seed
                 best_seed = seed
-                best_nonzero = last_good_nonzero_for_seed
                 best_width_pct = last_good_width_for_seed
                 accepted_intervals_for_best_seed = accepted_intervals_for_seed
 
                 print(
                     f"[UP-RAND-INT] Seed={seed} liefert finalen Kandidaten: "
-                    f"max_interval_end={best_pct:.3f}%, Q={best_Q:.4f}, "
-                    f"nonzero={best_nonzero}. "
+                    f"max_interval_end={best_pct:.3f}%, Q={best_Q:.4f}. "
                     f"Weitere Seeds werden nicht mehr getestet."
                 )
                 break
@@ -542,14 +510,13 @@ class UnstructuredPruner:
         backbone.load_state_dict(best_state)
 
         nonzero_final: int = PrunerUtils.count_nonzero_params(backbone)
+
         self.last_state = best_state
         self.last_Q = best_Q
         self.last_t = best_t
         self.last_nonzero = nonzero_final
 
-        total_prunable_after = PrunerUtils.remaining_active_weights(
-            PrunerUtils.collect_prunable_params(backbone)
-        )
+        total_prunable_after = PrunerUtils.remaining_active_weights(params_to_prune)
         self.total_prunable_before = total_prunable_before
         self.total_prunable_after = total_prunable_after
         self.pruned_prunable = total_prunable_before - total_prunable_after
@@ -607,7 +574,6 @@ class UnstructuredPruner:
         base_state = PrunerUtils.snapshot_state_dict(backbone)
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0 = PrunerUtils.count_nonzero_params(backbone)
-        self.history.append((0.0, Q0, nonzero0))
 
         print(
             f"[UP-RAND-INT/REPLAY] Q0={Q0:.4f} | "
@@ -802,8 +768,6 @@ class UnstructuredPruner:
 
         Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero = PrunerUtils.count_nonzero_params(backbone)
-        last_pct = parsed_intervals[-1][1] if parsed_intervals else 0.0
-        self.history.append((float(last_pct), Qn, nonzero))
 
         total_params_before = sum(p.numel() for p in backbone.parameters())
         total_prunable_after = PrunerUtils.remaining_active_weights(

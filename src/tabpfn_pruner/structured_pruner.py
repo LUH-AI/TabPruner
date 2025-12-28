@@ -17,8 +17,6 @@ class StructuredPruner:
         self.last_nonzero: Optional[int] = None
         self.last_label: Optional[str] = None
 
-        self.history: List[Tuple[float, float, int]] = []
-
         self.total_structures_before: Optional[int] = None
         self.total_structures_after: Optional[int] = None
         self.pruned_structs: Optional[int] = None
@@ -46,8 +44,6 @@ class StructuredPruner:
         self.last_t = None
         self.last_nonzero = None
         self.last_label = None
-
-        self.history = []
 
         self.total_structures_before = None
         self.total_structures_after = None
@@ -198,7 +194,6 @@ class StructuredPruner:
 
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0 = PrunerUtils.count_nonzero_params(backbone)
-        self.history.append((0.0, Q0, nonzero0))
 
         print(
             f"[SP-RAND-INT] Q0={Q0:.4f} | QT_abs={qt_abs:.4f} | "
@@ -232,7 +227,6 @@ class StructuredPruner:
         best_t: float = t0
         best_pct: float = 0.0
         best_seed: Optional[int] = None
-        best_nonzero: int = nonzero0
         best_width_pct: float = float(width_start_pct)
 
         any_seed_worked = False
@@ -275,13 +269,6 @@ class StructuredPruner:
                     f"(Breite {top_width_pct:.3f}%)"
                 )
 
-            backbone.load_state_dict(base_state)
-            active_structs = self._collect_active_structures(backbone)
-            num_active: int = len(active_structs)
-            if num_active == 0:
-                print("[SP-RAND-INT] Keine aktiven Strukturen im Base-Status.")
-                continue
-
             gen = torch.Generator()
             gen.manual_seed(seed)
             perm = torch.randperm(num_active, generator=gen)
@@ -289,22 +276,11 @@ class StructuredPruner:
             accepted_global = torch.zeros(num_active, dtype=torch.bool)
             accepted_intervals_for_seed: List[Tuple[float, float]] = []
 
-            effective_top_intervals = min(num_intervals, num_active)
-            if effective_top_intervals <= 0:
-                print("[SP-RAND-INT] Keine sinnvollen Top-Level-Intervalle möglich (0 Strukturen?).")
-                continue
-
-            top_width_pct = 100.0 / float(effective_top_intervals)
-            self.interval_width_start_pct = float(top_width_pct)
-
             last_good_state_for_seed: dict = base_state
             last_good_Q_for_seed: float = Q0
             last_good_t_for_seed: float = t0
             last_good_pct_for_seed: float = 0.0
-            last_good_nonzero_for_seed: int = nonzero0
             last_good_width_for_seed: float = float(top_width_pct)
-
-            top_level_success_for_this_seed: bool = False
 
             def explore_range(
                 start_pct: float,
@@ -318,9 +294,7 @@ class StructuredPruner:
                 nonlocal last_good_Q_for_seed
                 nonlocal last_good_t_for_seed
                 nonlocal last_good_pct_for_seed
-                nonlocal last_good_nonzero_for_seed
                 nonlocal last_good_width_for_seed
-                nonlocal top_level_success_for_this_seed
                 nonlocal top_level_any_success
 
                 if width_pct <= 0.0:
@@ -377,8 +351,6 @@ class StructuredPruner:
                     )
 
                     Qn, dt = PrunerUtils.evaluate_Q(ctx, metric, average)
-                    nonzero = PrunerUtils.count_nonzero_params(backbone)
-                    self.history.append((current_end, Qn, nonzero))
 
                     modules_now = self._collect_structured_modules(backbone)
                     active_structs_now = 0
@@ -400,12 +372,7 @@ class StructuredPruner:
                     )
 
                     intervals_stats.append(
-                        {
-                            "start": float(current_start),
-                            "end": float(current_end),
-                            "Q": float(Qn),
-                            "nonzero": float(nonzero),
-                        }
+                        {"start": float(current_start), "end": float(current_end), "Q": float(Qn)}
                     )
 
                     if Qn >= qt_abs:
@@ -413,15 +380,14 @@ class StructuredPruner:
                         accepted_intervals_for_seed.append(
                             (float(current_start), float(current_end))
                         )
+
                         last_good_state_for_seed = PrunerUtils.snapshot_state_dict(backbone)
                         last_good_Q_for_seed = Qn
                         last_good_t_for_seed = dt
                         last_good_pct_for_seed = current_end
-                        last_good_nonzero_for_seed = nonzero
                         last_good_width_for_seed = width_pct
 
                         if depth == 0:
-                            top_level_success_for_this_seed = True
                             top_level_any_success = True
 
                     current_start = current_end
@@ -487,17 +453,14 @@ class StructuredPruner:
                 best_t = last_good_t_for_seed
                 best_pct = last_good_pct_for_seed
                 best_seed = seed
-                best_nonzero = last_good_nonzero_for_seed
                 best_width_pct = last_good_width_for_seed
                 accepted_intervals_for_best_seed = accepted_intervals_for_seed
 
                 print(
                     f"[SP-RAND-INT] Seed={seed} liefert finalen Kandidaten: "
-                    f"max_interval_end={best_pct:.3f}%, Q={best_Q:.4f}, "
-                    f"nonzero={best_nonzero}. "
+                    f"max_interval_end={best_pct:.3f}%, Q={best_Q:.4f}. "
                     f"Weitere Seeds werden nicht mehr getestet."
                 )
-
                 break
             else:
                 print(
@@ -553,6 +516,7 @@ class StructuredPruner:
         self.last_top_level_success = bool(top_level_any_success)
 
 
+
     def apply_intervals_from_runner(
         self,
         ctx: TabPFNContext,
@@ -578,7 +542,6 @@ class StructuredPruner:
 
         Q0, t0 = PrunerUtils.evaluate_Q(ctx, metric, average)
         nonzero0 = PrunerUtils.count_nonzero_params(backbone)
-        self.history.append((0.0, Q0, nonzero0))
 
         print(
             f"[SP-RAND-INT/REPLAY] Q0={Q0:.4f} | "

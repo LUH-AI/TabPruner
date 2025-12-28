@@ -176,7 +176,7 @@ class PrunerUtils:
         average: str,
     ) -> Tuple[float, float]:
         t0 = time.perf_counter()
-        q = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
+        q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
         dt = time.perf_counter() - t0
         return float(q.metric_value), float(dt)
 
