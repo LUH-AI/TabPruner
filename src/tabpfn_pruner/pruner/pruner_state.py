@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List
+
+
+@dataclass
+class PrunerState:
+    shortname: str
+
+
+@dataclass
+class PrunerIntervalState(PrunerState):
+    min_intervals: int = 3
+    max_depth: int = 2
+    width_schedule: List[int] = field(default_factory=lambda: [10, 20, 50])
+    attempts_per_width: int = 5
+
+    idx: int = 0
+    mult: int = 1
+    attempts_left: int = 0
+
+    def __post_init__(self) -> None:
+        self.min_intervals = int(self.min_intervals)
+        self.max_depth = int(self.max_depth)
+
+        self.width_schedule = [int(x) for x in (self.width_schedule or []) if int(x) > 0]
+        if not self.width_schedule:
+            self.width_schedule = [10, 20, 50]
+
+        self.attempts_per_width = int(self.attempts_per_width)
+        if self.attempts_per_width <= 0:
+            self.attempts_per_width = 1
+
+        if self.attempts_left <= 0:
+            self.attempts_left = int(self.attempts_per_width)
+
+    def current_num_intervals(self) -> int:
+        return int(self.width_schedule[self.idx]) * int(self.mult)
+
+    def _advance_width(self) -> None:
+        self.idx += 1
+        if self.idx >= len(self.width_schedule):
+            self.idx = 0
+            self.mult *= 10
+        self.attempts_left = int(self.attempts_per_width)
+
+    def _decrement_attempt(self) -> None:
+        self.attempts_left -= 1
+        if self.attempts_left <= 0:
+            self._advance_width()
+
+    def on_after_pruner_run(self, *, top_level_success: bool | None, log_prefix: str) -> None:
+        nint = self.current_num_intervals()
+
+        if top_level_success is False:
+            self._decrement_attempt()
+            tls = "False"
+            action = "decr/advance?"
+        elif top_level_success is True:
+            tls = "True "
+            action = "keep"
+        else:
+            tls = "None "
+            action = "keep"
+
+        print(
+            f"[{log_prefix}/WIDTH] {self.shortname} "
+            f"top_level_success={tls} -> {action:<12} | "
+            f"attempts_left={self.attempts_left:>2}/{self.attempts_per_width:<2} | "
+            f"num_intervals={nint}"
+        )

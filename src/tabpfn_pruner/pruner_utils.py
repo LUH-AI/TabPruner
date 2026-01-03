@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple, Optional, Set
 
 import numpy as np
@@ -30,12 +30,64 @@ class TabPFNContext:
     target_used: str
     device: str
 
+@dataclass
+class ModelSnapshot:
+    weights_abs: int
+    weights_prunable: int
+    structs_abs: int
+    structs_prunable: int
+    weights_active_abs: int
+    structs_active_abs: int
+    Q: float
+    t_infer: float
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "weights_abs": int(self.weights_abs),
+            "weights_prunable": int(self.weights_prunable),
+            "structs_abs": int(self.structs_abs),
+            "structs_prunable": int(self.structs_prunable),
+            "weights_active_abs": int(self.weights_active_abs),
+            "structs_active_abs": int(self.structs_active_abs),
+            "Q": float(self.Q),
+            "t_infer": float(self.t_infer),
+        }
 
 @dataclass
 class QualityResult:
     metric_name: str
     metric_value: float
 
+class PrunerResult:
+    label: str
+    kind: str
+
+    Q: float
+    t_infer: float
+    nonzero: int
+
+    weights_abs: int
+    weights_prunable: int
+    structs_abs: int
+    structs_prunable: int
+    weights_active_abs: int
+    structs_active_abs: int
+
+    seeds_tried: list[int] = field(default_factory=list)
+    num_seeds: int = 0
+    seeds_from_outside: bool = False
+    best_seed: Optional[int] = None
+
+    interval_width_start_pct: float = 0.0
+    interval_width_final_pct: float = 0.0
+    accepted_intervals: list[tuple[float, float]] = field(default_factory=list)
+
+    top_level_success: bool = False
+    had_multi_candidate: bool = False
+
+    n_label: float = 0.0
+
+    state: Optional[dict[str, Any]] = None
 
 class PrunerUtils:
     @staticmethod
@@ -179,6 +231,34 @@ class PrunerUtils:
         q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
         dt = time.perf_counter() - t0
         return float(q.metric_value), float(dt)
+    
+    @staticmethod
+    def evaluate_and_snapshot(
+        ctx: "TabPFNContext",
+        *,
+        metric: str,
+        average: str,
+        backbone: nn.Module,
+    ) -> tuple["QualityResult", ModelSnapshot]:
+        """
+        Führt compute_quality aus, misst die Zeit und erzeugt einen ModelSnapshot (inkl. Q und t_infer).
+        Gibt zusätzlich das QualityResult zurück, weil du evtl. metric_name etc. brauchst.
+        """
+        t0 = time.perf_counter()
+        q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
+        dt = time.perf_counter() - t0
+
+        snap = ModelSnapshot(
+            weights_abs=int(PrunerUtils.get_current_weights_abs(backbone)),
+            weights_prunable=int(PrunerUtils.get_current_weights_prunable(backbone)),
+            structs_abs=int(PrunerUtils.get_current_structures_abs(backbone)),
+            structs_prunable=int(PrunerUtils.get_current_structures_prunable(backbone)),
+            weights_active_abs=int(PrunerUtils.get_current_weights_active_abs(backbone)),
+            structs_active_abs=int(PrunerUtils.get_current_structures_active_abs(backbone)),
+            Q=float(q.metric_value),
+            t_infer=float(dt),
+        )
+        return q, snap
 
     @staticmethod
     def find_backbone_in_classifier(clf: TabPFNClassifier) -> nn.Module:
@@ -568,3 +648,35 @@ class PrunerUtils:
     def load_model_from_sparse_state_dict(model: nn.Module, sparse_ckpt: Dict[str, Any], strict: bool = True) -> None:
         dense_sd = PrunerUtils.dense_state_dict_from_sparse(sparse_ckpt)
         model.load_state_dict(dense_sd, strict=strict)
+
+
+    @staticmethod
+    def build_active_global_indices_for_prunable_params(
+        params_to_prune: List[Tuple[nn.Module, str]]
+    ) -> Tuple[torch.Tensor, List[int]]:
+        """
+        Returns:
+        active_indices: LongTensor [num_active] im globalen Flatten-Indexraum (nur nonzero)
+        numels_per_param: List[int] zum global->lokal Mapping
+        """
+        total_elems = 0
+        numels_per_param: List[int] = []
+        for module, name in params_to_prune:
+            w: torch.Tensor = getattr(module, name)
+            n = int(w.numel())
+            numels_per_param.append(n)
+            total_elems += n
+
+        if total_elems == 0:
+            return torch.zeros(0, dtype=torch.long), numels_per_param
+
+        active_global = torch.zeros(total_elems, dtype=torch.bool)
+        offset = 0
+        for (module, name), n in zip(params_to_prune, numels_per_param):
+            w = getattr(module, name).detach()
+            active_local = (w != 0).view(-1).cpu()
+            active_global[offset: offset + n] = active_local
+            offset += n
+
+        active_indices = active_global.nonzero(as_tuple=False).view(-1).to(torch.long)
+        return active_indices, numels_per_param

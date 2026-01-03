@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, Dict, Optional
+
+from pruner.pruner_state import PrunerState
+from pruner.pruner_step import PrunerStep
+from pruner_utils import ModelSnapshot, TabPFNContext
+
+
+class BasePruner(ABC):
+    def __init__(
+        self,
+        name: str,
+        shortname: str,
+        log_label: str,
+        *,
+        ctx: TabPFNContext,
+        qt_abs: float,
+        metric: str,
+        average: str,
+    ) -> None:
+        self.name = name
+        self.shortname = shortname
+        self.log_lable = log_label
+
+        self.ctx = ctx
+        self.qt_abs = float(qt_abs)
+        self.metric = str(metric)
+        self.average = str(average)
+
+        self._backbone: Any = None
+
+        self.last_state: Optional[dict] = None
+        self.last_snapshot: Optional[ModelSnapshot] = None
+        self.last_label: Optional[str] = None
+        self.pruner_state: PrunerState = None
+
+    def _set_last(
+        self,
+        *,
+        state: Optional[dict],
+        snapshot: Optional[ModelSnapshot],
+        label: Optional[str] = None,
+    ) -> None:
+        self.last_state = state
+        self.last_snapshot = snapshot
+        self.last_label = label
+
+    @abstractmethod
+    def run(self) -> "BasePruner":
+        raise NotImplementedError
+
+    @abstractmethod
+    def run_from_runner(
+        self,
+        ctx: TabPFNContext,
+        metric: str,
+        average: str,
+        step: PrunerStep,
+    ) -> "BasePruner":
+        raise NotImplementedError

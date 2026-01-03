@@ -17,7 +17,6 @@ def get_project_root() -> str:
 
 def _create_temp_config_with_run_id(project_root: str) -> str:
     src_cfg = os.path.join(project_root, "config", "tabpfn_pruning.yml")
-
     run_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
     with open(src_cfg, "r", encoding="utf-8") as f:

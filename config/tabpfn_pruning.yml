@@ -11,7 +11,7 @@ PY_EXPERIMENTER:
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
 
-        openml_id: { type: INT, values: [1462] }
+        openml_id: { type: INT, values: [37] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric: { type: VARCHAR(20), values: ["f1"] }
@@ -20,15 +20,19 @@ PY_EXPERIMENTER:
         test_size: { type: DOUBLE, values: [0.2] }
         pipeline_order: { type: VARCHAR(50), values: ["sp,up"] }
 
-        iterations: { type: INT, values: [100] }
-        pruners: { type: VARCHAR(50), values: ["tbp,sp,up"] }
+        iterations: { type: INT, values: [2] }
+        pruners: { type: VARCHAR(50), values: ["sp,up"] }
+
+        iterator: { type: VARCHAR(20), values: ["search"] }
+        prepruner: { type: VARCHAR(20), values: ["tbp"] }
+
+        explorer_min_intervals: { type: INT, values: [3] }
+        explorer_max_depth: { type: INT, values: [2] }
 
         up_num_intervals: { type: INT, values: [10] }
-        up_num_seeds: { type: INT, values: [5] }
         up_attempts_per_width: { type: INT, values: [5] }
 
         sp_num_intervals: { type: INT, values: [10] }
-        sp_num_seeds: { type: INT, values: [5] }
         sp_attempts_per_width: { type: INT, values: [5] }
 
       resultfields:
