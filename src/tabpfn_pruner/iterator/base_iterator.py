@@ -33,7 +33,7 @@ class BaseIterator:
         self.done: bool = False
         self.last_step: Optional["PrunerStep"] = None
 
-    def _make(self, shortname: str, ctx: TabPFNContext) -> BasePruner:
+    def _make(self, shortname: str) -> BasePruner:
         return self._factory.create(str(shortname).strip().upper())
 
     def _backbone(self, ctx: TabPFNContext) -> nn.Module:

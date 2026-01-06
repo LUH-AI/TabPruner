@@ -201,9 +201,6 @@ class TransformerBlockPruner(BasePruner):
 
     def run_from_runner(
         self,
-        ctx: TabPFNContext,
-        metric: str,
-        average: str,
         step: PrunerStep,
     ) -> "TransformerBlockPruner":
         if not isinstance(step, TransformerBlockPrunerStep):
@@ -211,7 +208,7 @@ class TransformerBlockPruner(BasePruner):
 
         removed = sorted({int(i) for i in (step.removed_indices or [])})
 
-        backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
+        backbone = PrunerUtils.find_backbone_in_classifier(self.ctx.clf)
         self._backbone = backbone
         self._base_state = PrunerUtils.snapshot_state_dict(backbone)
 
@@ -235,7 +232,7 @@ class TransformerBlockPruner(BasePruner):
                 cand.block_params = 0
                 cand.tested = True
                 cand.success = True
-                self._eval_and_fill_candidate(ctx, metric, average, cand)
+                self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
 
                 cand_Q = float(cand.snapshot.Q) if cand.snapshot is not None else float("-inf")
                 cand_t = float(cand.snapshot.t_infer) if cand.snapshot is not None else 0.0
@@ -249,7 +246,7 @@ class TransformerBlockPruner(BasePruner):
             cand.tested = True
             cand.success = True
 
-            self._eval_and_fill_candidate(ctx, metric, average, cand)
+            self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
 
             cand_Q = float(cand.snapshot.Q) if cand.snapshot is not None else float("-inf")
             cand_t = float(cand.snapshot.t_infer) if cand.snapshot is not None else 0.0
@@ -261,10 +258,10 @@ class TransformerBlockPruner(BasePruner):
 
         state = PrunerUtils.snapshot_state_dict(backbone)
         _, snap = PrunerUtils.evaluate_and_snapshot(
-            ctx,
+            self.ctx,
             backbone=backbone,
-            metric=metric,
-            average=average,
+            metric=self.metric,
+            average=self.average,
         )
         self._set_last(state=state, snapshot=snap)
 

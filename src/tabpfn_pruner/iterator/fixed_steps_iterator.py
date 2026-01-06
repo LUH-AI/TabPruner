@@ -72,7 +72,7 @@ class FixedStepsIterator(BaseIterator):
 
         if (not self._did_pre) and self.prepruner:
             self._did_pre = True
-            p = self._make(self.prepruner, ctx)
+            p = self._make(self.prepruner)
 
             self._run_candidate(p)
 
@@ -99,7 +99,7 @@ class FixedStepsIterator(BaseIterator):
             base_state = self._snapshot_state(ctx)
             base_nz = int(self._nonzero_now(ctx))
 
-            pruner = self._make(short, ctx)
+            pruner: BasePruner = self._make(short)
             self._run_candidate(pruner)
 
             snap = pruner.last_snapshot

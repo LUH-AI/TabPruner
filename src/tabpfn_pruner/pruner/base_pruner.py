@@ -60,9 +60,6 @@ class BasePruner(ABC):
     @abstractmethod
     def run_from_runner(
         self,
-        ctx: TabPFNContext,
-        metric: str,
-        average: str,
         step: PrunerStep,
     ) -> "BasePruner":
         raise NotImplementedError

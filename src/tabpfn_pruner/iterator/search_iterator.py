@@ -79,7 +79,7 @@ class SearchIterator(BaseIterator):
 
         if (not self._did_pre) and self.prepruner:
             self._did_pre = True
-            p = self._make(self.prepruner, ctx)
+            p = self._make(self.prepruner)
 
             self._run_candidate(p)
             self.on_prepruner_finished(ctx)
@@ -102,7 +102,7 @@ class SearchIterator(BaseIterator):
         best_q: Optional[float] = None
 
         for short in self.candidates:
-            pruner = self._make(short, ctx)
+            pruner: BasePruner = self._make(short)
 
             self._restore_state(ctx, base_state)
             self._run_candidate(pruner)

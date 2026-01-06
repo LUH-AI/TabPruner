@@ -249,17 +249,11 @@ class BaseIntervalPruner(BasePruner, ABC):
 
     def run_from_runner(
         self,
-        ctx: TabPFNContext,
-        metric: str,
-        average: str,
         step: PrunerStep,
     ) -> "BaseIntervalPruner":
         if not isinstance(step, IntervalPrunerStep):
             raise TypeError(f"{self.shortname}: falscher Step-Typ: {type(step).__name__}")
 
-        self.ctx = ctx
-        self.metric = metric
-        self.average = average
         self.qt_abs = None
 
         seed = int(step.seed)
@@ -268,7 +262,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         interval_strings = step.intervals
         num_intervals_hint = step.num_intervals_hint
 
-        clf = ctx.clf
+        clf = self.ctx.clf
         self._backbone = PrunerUtils.find_backbone_in_classifier(clf)
         self._base_state = PrunerUtils.snapshot_state_dict(self._backbone)
 
@@ -280,10 +274,10 @@ class BaseIntervalPruner(BasePruner, ABC):
         self._baseline_structs_prunable = int(PrunerUtils.get_current_structures_prunable(self._backbone))
 
         _, base_snap = PrunerUtils.evaluate_and_snapshot(
-            ctx,
+            self.ctx,
             backbone=self._backbone,
-            metric=metric,
-            average=average,
+            metric=self.metric,
+            average=self.average,
         )
         print(
             f"[{self.shortname}-RAND-INT/REPLAY] "
@@ -375,10 +369,10 @@ class BaseIntervalPruner(BasePruner, ABC):
 
         state_dict = PrunerUtils.snapshot_state_dict(self._backbone)
         _, snap = PrunerUtils.evaluate_and_snapshot(
-            ctx,
+            self.ctx,
             backbone=self._backbone,
-            metric=metric,
-            average=average,
+            metric=self.metric,
+            average=self.average,
         )
         self._set_last(state=state_dict, snapshot=snap)
 

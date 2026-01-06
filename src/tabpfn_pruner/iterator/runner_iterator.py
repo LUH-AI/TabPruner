@@ -2,6 +2,9 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 from iterator.base_iterator import BaseIterator
+from pruner.base_pruner import BasePruner
+from pruner.pruner_factory_registry import PrunerFactoryRegistry
+from pruner.pruner_state_manager import PrunerStateManager
 from pruner.pruner_step import PrunerStep
 from pruner_utils import TabPFNContext
 
@@ -13,9 +16,16 @@ class RunnerIterator(BaseIterator):
         qt_abs: float,
         metric: str,
         average: str,
+        pruner_factory_registry: PrunerFactoryRegistry,
+        pruner_state_manager: PrunerStateManager,
         steps: List["PrunerStep"],
     ) -> None:
-        super().__init__(qt_abs=qt_abs, metric=metric, average=average)
+        super().__init__(
+            qt_abs=qt_abs, 
+            metric=metric, 
+            average=average,
+            pruner_factory_registry=pruner_factory_registry,
+            pruner_state_manager=pruner_state_manager)
         self.steps = list(steps)
         self._i = 0
 
@@ -31,8 +41,8 @@ class RunnerIterator(BaseIterator):
         step = self.steps[self._i]
         self._i += 1
 
-        pruner = self._make(step.shortname)
-        pruner.run_from_runner(ctx=ctx, metric=self.metric, average=self.average, step=step)
+        pruner:BasePruner = self._make(step.shortname)
+        pruner.run_from_runner(step=step)
 
         if pruner.last_state is not None:
             self._restore_state(ctx, pruner.last_state)

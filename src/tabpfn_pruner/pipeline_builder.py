@@ -50,6 +50,8 @@ class PipelineBuilder:
                 metric=metric,
                 average=average,
                 steps=steps,
+                pruner_factory_registry=factory,
+                pruner_state_manager=state_manager,
             )
             return PrunerPipeline(iterator=it)
 
