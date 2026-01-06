@@ -52,6 +52,16 @@ class ModelSnapshot:
             "Q": float(self.Q),
             "t_infer": float(self.t_infer),
         }
+    
+    def print(self, *, log_label: str, tag: Optional[str] = None) -> None:
+        t = tag or "SNAP"
+        print(
+            f"{log_label} SNAP {t} | "
+            f"weights_active_abs={int(self.weights_active_abs)} | "
+            f"structs_active_abs={int(self.structs_active_abs)} | "
+            f"weights_prunable={int(self.weights_prunable)} | "
+            f"structs_prunable={int(self.structs_prunable)}"
+        )
 
 @dataclass
 class QualityResult:

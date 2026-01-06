@@ -3,7 +3,7 @@ from typing import Callable, Dict, Set
 
 from pruner.base_pruner import BasePruner
 from pruner.structured_interval_pruner import StructuredIntervalPruner
-from pruner.transformer_pruning import TransformerBlockPruner
+from pruner.transformer_block_pruner import TransformerBlockPruner
 from pruner.unstructured_interval_pruner import UnstructuredIntervalPruner
 from pruner_utils import TabPFNContext
 

@@ -47,6 +47,12 @@ class BasePruner(ABC):
         self.last_snapshot = snapshot
         self.last_label = label
 
+        if snapshot is not None:
+            snapshot.print(
+                log_label=str(self.log_lable),
+                tag=label or str(self.shortname),
+            )
+
     @abstractmethod
     def run(self) -> "BasePruner":
         raise NotImplementedError
