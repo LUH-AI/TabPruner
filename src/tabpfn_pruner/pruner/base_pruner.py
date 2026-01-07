@@ -63,3 +63,7 @@ class BasePruner(ABC):
         step: PrunerStep,
     ) -> "BasePruner":
         raise NotImplementedError
+    
+    @abstractmethod
+    def get_pruner_step(self, step_index: int) -> PrunerStep:
+        raise NotImplementedError

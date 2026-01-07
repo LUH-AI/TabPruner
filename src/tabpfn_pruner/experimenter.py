@@ -6,6 +6,8 @@ import json
 from py_experimenter.result_processor import ResultProcessor
 
 from cli_config import RunConfig, parse_pipeline_order
+from pruner.transformer_block_pruner import TransformerBlockPruner
+from pruner_pipeline import PrunerPipeline
 from run_io import RunIO
 from run_reporter import RunReporter
 from run_orchestrator import RunOrchestrator
@@ -67,31 +69,6 @@ class ExperimentRunner:
         )
         return cfg
 
-    @staticmethod
-    def _snap_to_dict(snap: Any) -> Dict[str, Any]:
-        if snap is None:
-            return {}
-        if hasattr(snap, "to_dict") and callable(getattr(snap, "to_dict")):
-            try:
-                d = snap.to_dict()
-                return d if isinstance(d, dict) else {}
-            except Exception:
-                return {}
-        out: Dict[str, Any] = {}
-        for k in (
-            "weights_abs",
-            "weights_prunable",
-            "structs_abs",
-            "structs_prunable",
-            "weights_active_abs",
-            "structs_active_abs",
-            "t_infer",
-            "Q",
-        ):
-            if hasattr(snap, k):
-                out[k] = getattr(snap, k)
-        return out
-
     def run(self, result_processor: ResultProcessor) -> None:
         project_root = get_project_root()
         io = RunIO(project_root)
@@ -106,7 +83,7 @@ class ExperimentRunner:
             ctx, base_nonzero = orchestrator.prepare_context()
             base, qt_abs, base_snapshot = orchestrator.evaluate_baseline(ctx)
 
-            pipeline = orchestrator.run_pipeline(ctx, qt_abs)
+            pipeline: PrunerPipeline = orchestrator.run_pipeline(ctx, qt_abs)
 
             result_processor.process_results({
                 "final_Q": float(pipeline.final_Q),
@@ -114,45 +91,82 @@ class ExperimentRunner:
                 "iterations_done": int(pipeline.iterations),
             })
 
-            result_processor.process_logs({"base_snapshot": base_snapshot.to_dict()})
+            global_step: int = 0
+            base_dict: Dict[str, Any] = base_snapshot.to_dict() or {}
 
-            for idx, pruner in enumerate(getattr(pipeline, "steps", []) or [], start=1):
-                step_dict: Dict[str, Any] = {}
-                if hasattr(pruner, "get_pruner_step"):
-                    try:
-                        step_obj = pruner.get_pruner_step(step_index=idx)
-                        if step_obj is not None and hasattr(step_obj, "to_dict"):
-                            step_dict = step_obj.to_dict() or {}
-                    except Exception:
-                        step_dict = {}
-                elif hasattr(pruner, "to_runner_step_dict"):
-                    try:
-                        step_dict = pruner.to_runner_step_dict(step_index=idx) or {}
-                    except Exception:
-                        step_dict = {}
+            result_processor.process_logs({
+                "pipeline_steps": {
+                    "step": global_step,
+                    "kind": "BASE",
+                    "weights_abs": base_dict.get("weights_abs"),
+                    "weights_prunable": base_dict.get("weights_prunable"),
+                    "structs_abs": base_dict.get("structs_abs"),
+                    "structs_prunable": base_dict.get("structs_prunable"),
+                    "weights_active_abs": base_dict.get("weights_active_abs"),
+                    "structs_active_abs": base_dict.get("structs_active_abs"),
+                    "t_infer": base_dict.get("t_infer"),
+                    "Q": base_dict.get("Q"),
+                    "meta": json.dumps(base_dict),
+                }
+            })
 
-                seed_val = int(step_dict.get("seed", 0) or 0)
-                intervals_val = step_dict.get("intervals", []) or []
+            global_step += 1
 
-                snap = getattr(pruner, "last_snapshot", None)
-                snap_d = self._snap_to_dict(snap)
+            for pruner in pipeline.steps:
+                if isinstance(pruner, TransformerBlockPruner):
+                    for block in pruner.blocks:
+                        if not block.success:
+                            continue
+                        
+                        snap = block.snapshot
+                        if snap is None:
+                            continue
+
+                        snap_dict: Dict[str, Any] = snap.to_dict() or {}
+
+                        result_processor.process_logs({
+                            "pipeline_steps": {
+                                "step": global_step,
+                                "kind": pruner.shortname,
+
+                                "weights_abs": snap_dict.get("weights_abs"),
+                                "weights_prunable": snap_dict.get("weights_prunable"),
+                                "structs_abs": snap_dict.get("structs_abs"),
+                                "structs_prunable": snap_dict.get("structs_prunable"),
+                                "weights_active_abs": snap_dict.get("weights_active_abs"),
+                                "structs_active_abs": snap_dict.get("structs_active_abs"),
+
+                                "t_infer": snap_dict.get("t_infer"),
+                                "Q": snap_dict.get("Q"),
+
+                                "meta": json.dumps({"block_idx": block.block_idx}),
+                            }
+                        })
+
+                        global_step += 1
+
+                    continue
+
+                step_obj = pruner.get_pruner_step(step_index=global_step)
+                step_dict: Dict[str, Any] = step_obj.to_dict() or {}
 
                 result_processor.process_logs({
                     "pipeline_steps": {
-                        "step": int(step_dict.get("step", idx) or idx),
-                        "kind": str(getattr(pruner, "shortname", "") or getattr(pruner, "name", "") or ""),
-                        "seed": seed_val,
-                        "intervals_json": json.dumps(intervals_val),
-                        "weights_abs": int(snap_d.get("weights_abs", 0) or 0),
-                        "weights_prunable": int(snap_d.get("weights_prunable", 0) or 0),
-                        "structs_abs": int(snap_d.get("structs_abs", 0) or 0),
-                        "structs_prunable": int(snap_d.get("structs_prunable", 0) or 0),
-                        "weights_active_abs": int(snap_d.get("weights_active_abs", 0) or 0),
-                        "structs_active_abs": int(snap_d.get("structs_active_abs", 0) or 0),
-                        "t_infer": float(snap_d.get("t_infer", 0.0) or 0.0),
-                        "Q": float(snap_d.get("Q", 0.0) or 0.0),
+                        "step": global_step,
+                        "kind": pruner.shortname,
+                        "weights_abs": pruner.last_snapshot.weights_abs,
+                        "weights_prunable": pruner.last_snapshot.weights_prunable,
+                        "structs_abs": pruner.last_snapshot.structs_abs,
+                        "structs_prunable": pruner.last_snapshot.structs_prunable,
+                        "weights_active_abs": pruner.last_snapshot.weights_active_abs,
+                        "structs_active_abs": pruner.last_snapshot.structs_active_abs,
+                        "t_infer": pruner.last_snapshot.t_infer,
+                        "Q": pruner.last_snapshot.Q,
+                        "meta": json.dumps(step_dict),
                     }
                 })
+
+                global_step += 1
 
             io.save_runner_config_if_needed(self.cfg, pipeline, run_dir, timestamp)
             io.save_checkpoints(pipeline, run_dir, base_nonzero, base.metric_name)
