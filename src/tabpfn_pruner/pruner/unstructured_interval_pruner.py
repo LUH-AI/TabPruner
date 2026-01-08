@@ -27,9 +27,33 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
             average=average,
         )
 
+    def _build_active_global_indices_for_prunable_params(self, params_to_prune: List[Tuple[nn.Module, str]]) -> Tuple[torch.Tensor, List[int]]:
+        total_elems = 0
+        numels_per_param: List[int] = []
+        for module, name in params_to_prune:
+            w: torch.Tensor = getattr(module, name)
+            n = int(w.numel())
+            numels_per_param.append(n)
+            total_elems += n
+
+        if total_elems == 0:
+            return torch.zeros(0, dtype=torch.long), numels_per_param
+
+        active_global = torch.zeros(total_elems, dtype=torch.bool)
+        offset = 0
+        for (module, name), n in zip(params_to_prune, numels_per_param):
+            w = getattr(module, name).detach()
+            active_local = (w != 0).view(-1).cpu()
+            active_global[offset: offset + n] = active_local
+            offset += n
+
+        active_indices = active_global.nonzero(as_tuple=False).view(-1).to(torch.long)
+        return active_indices, numels_per_param
+
+
     def _collect_active(self, backbone: nn.Module) -> UnstructuredActiveCtx:
         params_to_prune = PrunerUtils.collect_prunable_params(backbone)
-        active_indices, numels_per_param = PrunerUtils.build_active_global_indices_for_prunable_params(params_to_prune)
+        active_indices, numels_per_param = self._build_active_global_indices_for_prunable_params(params_to_prune)
         return UnstructuredActiveCtx(params_to_prune, numels_per_param, active_indices)
 
     def _num_active(self, active_ctx: UnstructuredActiveCtx) -> int:

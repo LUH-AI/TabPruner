@@ -6,7 +6,7 @@ import shutil
 from dataclasses import asdict
 from datetime import datetime
 from contextlib import contextmanager
-from typing import Tuple, Optional
+from typing import Any, Dict, Tuple, Optional
 
 import sys
 import torch
@@ -149,7 +149,7 @@ class RunIO:
 
             sparse_fname = fname.replace(".pt", "_sparse.pt")
             sparse_path = os.path.join(checkpoints_dir, sparse_fname)
-            sparse_ckpt = PrunerUtils.state_dict_to_sparse_checkpoint(pruner.last_state)
+            sparse_ckpt = self._state_dict_to_sparse_checkpoint(pruner.last_state)
             torch.save(sparse_ckpt, sparse_path)
 
             print(
@@ -166,3 +166,103 @@ class RunIO:
         torch.save(pipeline.final_state, final_path)
         print(f"Final gespeichert: {final_path}")
         return final_path
+
+    
+    def _state_dict_to_sparse_checkpoint(self, sd: Dict[str, Any], *, sparsify_if_nz_frac_leq: float = 0.30) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "__format__": "sparse_state_dict_v2",
+            "__torch_version__": torch.__version__,
+            "tensors": {},
+            "cfg": {"sparsify_if_nz_frac_leq": float(sparsify_if_nz_frac_leq)},
+        }
+        tensors: Dict[str, Any] = out["tensors"]
+
+
+        for k, v in sd.items():
+            if not torch.is_tensor(v):
+                tensors[k] = {"non_tensor": True, "value": v}
+                continue
+
+            t = v.detach().cpu()
+            shape = tuple(t.shape)
+            dtype_str = str(t.dtype)
+
+            if t.numel() == 0:
+                tensors[k] = {"shape": shape, "dtype": dtype_str, "is_empty": True}
+                continue
+
+            flat = t.reshape(-1)
+            idx = (flat != 0).nonzero(as_tuple=False).reshape(-1)
+            nnz = int(idx.numel())
+            n = int(flat.numel())
+
+            if nnz == 0:
+                tensors[k] = {"shape": shape, "dtype": dtype_str, "all_zero": True}
+                continue
+
+            nz_frac = nnz / n
+
+            if nz_frac > sparsify_if_nz_frac_leq:
+                tensors[k] = {
+                    "shape": shape,
+                    "dtype": dtype_str,
+                    "dense": True,
+                    "values": t,
+                    "nnz": nnz,
+                    "n": n,
+                    "nz_frac": float(nz_frac),
+                }
+                continue
+
+            vals = flat[idx]
+            tensors[k] = {
+                "shape": shape,
+                "dtype": dtype_str,
+                "dense": False,
+                "indices": idx.to(torch.int32),
+                "values": vals,
+                "nnz": nnz,
+                "n": n,
+                "nz_frac": float(nz_frac),
+            }
+
+        return out
+    
+
+    @staticmethod
+    def dense_state_dict_from_sparse(sparse_ckpt: Dict[str, Any]) -> Dict[str, torch.Tensor]:
+        fmt = sparse_ckpt.get("__format__", "")
+        if fmt not in ("sparse_state_dict_v1", "sparse_state_dict_v2"):
+            raise ValueError("Unbekanntes Sparse-Checkpoint-Format.")
+
+        tensors_in = sparse_ckpt.get("tensors", {})
+        dense: Dict[str, torch.Tensor] = {}
+
+        for k, info in tensors_in.items():
+            if info.get("non_tensor", False):
+                continue
+
+            shape = tuple(info.get("shape", ()))
+            dtype_str = info.get("dtype", "torch.float32")
+            dtype = getattr(torch, dtype_str.split(".")[-1]) if dtype_str.startswith("torch.") else torch.float32
+
+            if info.get("is_empty", False):
+                dense[k] = torch.empty(shape, dtype=dtype)
+                continue
+
+            if info.get("all_zero", False):
+                dense[k] = torch.zeros(shape, dtype=dtype)
+                continue
+
+            if info.get("dense", False):
+                dense[k] = info["values"].to(dtype)
+                continue
+
+            idx = info["indices"].to(torch.long)
+            vals = info["values"].to(dtype)
+
+            flat = torch.zeros(int(torch.prod(torch.tensor(shape))), dtype=dtype)
+            flat[idx] = vals
+            dense[k] = flat.view(shape)
+
+        return dense
