@@ -1,43 +1,23 @@
-# Cross-platform Makefile
-# Usage:
-#   make install
-#   make cli ARGS="--help"
-#   make exp
-#   make clean
+PYTHON = python3
+VENV = .venv
 
-VENV := .venv
+REQ_CPU = requirements_cpu.txt
+REQ_GPU = requirements_gpu.txt
 
-ifeq ($(OS),Windows_NT)
-	PYTHON := py -3
-	VENV_PY := $(VENV)/Scripts/python.exe
-	PIP := $(VENV_PY) -m pip
-	RM := rmdir /S /Q
-else
-	PYTHON := python3
-	VENV_PY := $(VENV)/bin/python
-	PIP := $(VENV_PY) -m pip
-	RM := rm -rf
-endif
+PIP = $(VENV)/bin/pip
+PY  = $(VENV)/bin/python
 
-.PHONY: venv install cli exp run freeze clean
+.PHONY: venv cpu gpu clean
 
 venv:
 	$(PYTHON) -m venv $(VENV)
+	$(PY) -m pip install --upgrade pip
 
-install: venv
-	$(PIP) install -U pip
-	$(PIP) install -r requirements.txt
+cpu: venv
+	$(PIP) install -r $(REQ_CPU)
 
-run: cli
-
-cli: install
-	$(VENV_PY) cli.py $(ARGS)
-
-exp: install
-	$(VENV_PY) experimenter_runner.py
-
-freeze: install
-	$(PIP) freeze > requirements.lock.txt
+gpu: venv
+	$(PIP) install -r $(REQ_GPU)
 
 clean:
-	-$(RM) $(VENV)
+	rm -rf $(VENV)
