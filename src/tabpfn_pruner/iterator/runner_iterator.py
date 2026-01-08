@@ -29,10 +29,6 @@ class RunnerIterator(BaseIterator):
         self.steps = list(steps)
         self._i = 0
 
-    def reset(self) -> None:
-        super().reset()
-        self._i = 0
-
     def next(self, ctx: TabPFNContext):
         if self._i >= len(self.steps):
             self.done = True
@@ -41,7 +37,7 @@ class RunnerIterator(BaseIterator):
         step = self.steps[self._i]
         self._i += 1
 
-        pruner:BasePruner = self._make(step.shortname)
+        pruner:BasePruner = self._factory.create(str(step.shortname).strip().upper())
         pruner.run_from_runner(step=step)
 
         if pruner.last_state is not None:

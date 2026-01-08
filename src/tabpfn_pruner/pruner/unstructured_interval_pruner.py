@@ -35,47 +35,35 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
     def _num_active(self, active_ctx: UnstructuredActiveCtx) -> int:
         return int(active_ctx.active_indices.numel())
 
-    def _apply_candidate(self, backbone: nn.Module, active_ctx: UnstructuredActiveCtx, candidate_mask: torch.Tensor) -> None:
+    def _apply_candidate(self, active_ctx: UnstructuredActiveCtx, candidate_mask: torch.Tensor) -> int:
         if candidate_mask.numel() == 0:
-            return
-        sel = candidate_mask.nonzero(as_tuple=False).view(-1)
+            return 0
+
+        sel = candidate_mask.nonzero(as_tuple=False).view(-1).to(torch.long)
         if sel.numel() == 0:
-            return
+            return 0
+
+        if active_ctx.active_indices is None or active_ctx.active_indices.numel() == 0:
+            return 0
 
         global_indices = active_ctx.active_indices[sel]
-        _ = self.up_apply_pruning_by_global_indices(
-            params_to_prune=active_ctx.params_to_prune,
-            numels_per_param=active_ctx.numels_per_param,
-            global_indices=global_indices,
-            bake=True,
-        )
 
-    def _count_active_now(self, backbone: nn.Module, active_ctx: UnstructuredActiveCtx) -> int:
-        return int(PrunerUtils.remaining_active_weights(active_ctx.params_to_prune))
-
-    @staticmethod
-    def up_apply_pruning_by_global_indices(
-        *,
-        params_to_prune: List[Tuple[nn.Module, str]],
-        numels_per_param: List[int],
-        global_indices: torch.Tensor,
-        bake: bool = True,
-    ) -> int:
-        if global_indices is None:
-            return 0
-        if not torch.is_tensor(global_indices):
-            global_indices = torch.tensor(global_indices, dtype=torch.long)
-        global_indices = global_indices.to(dtype=torch.long).view(-1)
         if global_indices.numel() == 0:
             return 0
+
+        global_indices = torch.unique(global_indices.to(dtype=torch.long).view(-1).cpu())
+        if global_indices.numel() == 0:
+            return 0
+
+        params_to_prune = active_ctx.params_to_prune
+        numels_per_param = active_ctx.numels_per_param
 
         if len(params_to_prune) != len(numels_per_param):
             raise ValueError("params_to_prune und numels_per_param müssen gleich lang sein.")
 
-        global_indices = torch.unique(global_indices.cpu())
         pruned_new = 0
-
         offset = 0
+
         with torch.no_grad():
             for (module, name), n in zip(params_to_prune, numels_per_param):
                 n = int(n)
@@ -83,33 +71,24 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
                     continue
 
                 lo, hi = offset, offset + n
-                sel = global_indices[(global_indices >= lo) & (global_indices < hi)]
-                if sel.numel() == 0:
+
+                sel_g = global_indices[(global_indices >= lo) & (global_indices < hi)]
+                if sel_g.numel() == 0:
                     offset = hi
                     continue
 
-                idx_local = (sel - lo).to(torch.long)
+                idx_local = (sel_g - lo).to(torch.long)
+
                 W: torch.Tensor = getattr(module, name)
-                dev = W.device
+                flat_w = W.view(-1)
 
-                mask = getattr(module, f"{name}_mask", None)
-                if mask is None:
-                    init_mask = torch.ones_like(W, dtype=W.dtype, device=dev)
-                    prune.custom_from_mask(module, name, init_mask)
-                    mask = getattr(module, f"{name}_mask", None)
-                    if mask is None:
-                        raise RuntimeError(f"Konnte {name}_mask nicht erzeugen für Modul {module}.")
+                idx_dev = idx_local.to(device=W.device)
 
-                flat = mask.view(-1)
-                idx_dev = idx_local.to(dev)
+                before_nz = (flat_w.index_select(0, idx_dev) != 0)
+                pruned_new += int(before_nz.sum().item())
 
-                before = flat[idx_dev].clone()
-                flat[idx_dev] = 0
-                pruned_new += int((before != 0).sum().item())
+                flat_w.index_fill_(0, idx_dev, 0)
 
                 offset = hi
-
-        if bake:
-            PrunerUtils.bake_pruning(params_to_prune)
 
         return int(pruned_new)

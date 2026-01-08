@@ -7,7 +7,7 @@ from pruner.base_pruner import BasePruner
 from pruner.pruner_state_manager import PrunerStateManager
 from pruner.pruner_step import PrunerStep
 from pruner.pruner_factory_registry import PrunerFactoryRegistry
-from pruner_utils import TabPFNContext
+from pruner_utils import PrunerUtils, TabPFNContext
 
 
 class FixedStepsIterator(BaseIterator):
@@ -42,13 +42,6 @@ class FixedStepsIterator(BaseIterator):
         self._iters_done = 0
         self._cycle_changed = False
 
-    def reset(self) -> None:
-        super().reset()
-        self._did_pre = False
-        self._order_idx = 0
-        self._iters_done = 0
-        self._cycle_changed = False
-
     def _run_candidate(self, pruner: BasePruner) -> None:
         state = self.pruner_state_manager.get_state(pruner.shortname)
         pruner.pruner_state = state
@@ -72,7 +65,7 @@ class FixedStepsIterator(BaseIterator):
 
         if (not self._did_pre) and self.prepruner:
             self._did_pre = True
-            p = self._make(self.prepruner)
+            p = self._factory.create(str(self.prepruner).strip().upper())
 
             self._run_candidate(p)
 
@@ -96,10 +89,10 @@ class FixedStepsIterator(BaseIterator):
 
             short = self.order[self._order_idx]
 
-            base_state = self._snapshot_state(ctx)
-            base_nz = int(self._nonzero_now(ctx))
+            base_state = PrunerUtils.snapshot_state_dict(PrunerUtils.find_backbone_in_classifier(ctx.clf))
+            base_nz = int(PrunerUtils.get_current_weights_active_abs(PrunerUtils.find_backbone_in_classifier(ctx.clf)))
 
-            pruner: BasePruner = self._make(short)
+            pruner: BasePruner = self._factory.create(str(short).strip().upper())
             self._run_candidate(pruner)
 
             snap = pruner.last_snapshot
@@ -108,7 +101,7 @@ class FixedStepsIterator(BaseIterator):
             ok = (
                 pruner.last_state is not None
                 and snap is not None
-                and float(snap.Q) >= self.qt_abs
+                and float(snap.Q_val) >= self.qt_abs
                 and cand_nz < int(base_nz)
             )
 

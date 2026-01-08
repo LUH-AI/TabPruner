@@ -20,36 +20,16 @@ class PrunerPipeline:
         self.base_state: Optional[dict] = None
         self.final_state: Optional[dict] = None
 
-        self.base_Q: Optional[float] = None
-        self.base_t: Optional[float] = None
+        self.base_Q_val: Optional[float] = None
+        self.base_t_val: Optional[float] = None
         self.base_nonzero: Optional[int] = None
 
-        self.final_Q: Optional[float] = None
-        self.final_t: Optional[float] = None
+        self.final_Q_test: Optional[float] = None
+        self.final_t_test: Optional[float] = None
         self.final_nonzero: Optional[int] = None
 
         self.iterations: int = 0
         self._last_ctx: Optional[TabPFNContext] = None
-
-    def reset(self) -> None:
-        self.steps.clear()
-        self.step_cfgs.clear()
-
-        self.base_state = None
-        self.final_state = None
-
-        self.base_Q = None
-        self.base_t = None
-        self.base_nonzero = None
-
-        self.final_Q = None
-        self.final_t = None
-        self.final_nonzero = None
-
-        self.iterations = 0
-        self._last_ctx = None
-
-        self.iterator.reset()
 
     def _backbone(self, ctx: TabPFNContext) -> nn.Module:
         return PrunerUtils.find_backbone_in_classifier(ctx.clf)
@@ -61,7 +41,6 @@ class PrunerPipeline:
         self._backbone(ctx).load_state_dict(state)
 
     def run(self, ctx: TabPFNContext) -> None:
-        self.reset()
         self._last_ctx = ctx
 
         backbone = self._backbone(ctx)
@@ -73,11 +52,11 @@ class PrunerPipeline:
             metric=self.iterator.metric,
             average=self.iterator.average,
         )
-        self.base_Q = float(base_snap.Q)
-        self.base_t = float(base_snap.t_infer)
+        self.base_Q_val = float(base_snap.Q_val)
+        self.base_t_val = float(base_snap.t_infer_val)
         self.base_nonzero = int(base_snap.weights_abs)
 
-        print(f"[PIPE] BASE: Q={self.base_Q:.4f} | t={self.base_t:.3f}s | nonzero={self.base_nonzero}")
+        print(f"[PIPE] BASE: Q={self.base_Q_val:.4f} | t={self.base_t_val:.3f}s | nonzero={self.base_nonzero}")
 
         while True:
             pruner = self.iterator.next(ctx)
@@ -94,7 +73,7 @@ class PrunerPipeline:
                 snap = pruner.last_snapshot
                 print(
                     f"[PIPE] STEP {self.iterations}: {pruner.shortname} "
-                    f"Q={float(snap.Q):.4f} | t={float(snap.t_infer):.3f}s | "
+                    f"Q={float(snap.Q_val):.4f} | t={float(snap.t_infer_val):.3f}s | "
                     f"nonzero={int(snap.weights_abs)}"
                 )
             else:
@@ -106,7 +85,7 @@ class PrunerPipeline:
                 )
                 print(
                     f"[PIPE] STEP {self.iterations}: {pruner.shortname} "
-                    f"(fallback) Q={float(snap.Q):.4f} | t={float(snap.t_infer):.3f}s | weights_abs={int(snap.weights_abs)}"
+                    f"(fallback) Q={float(snap.Q_val):.4f} | t={float(snap.t_infer_val):.3f}s | weights_abs={int(snap.weights_abs)}"
                 )
 
         self.final_state = PrunerUtils.snapshot_state_dict(backbone)
@@ -116,12 +95,12 @@ class PrunerPipeline:
             metric=self.iterator.metric,
             average=self.iterator.average,
         )
-        self.final_Q = float(final_snap.Q)
-        self.final_t = float(final_snap.t_infer)
+        self.final_Q_test = float(final_snap.Q_test)
+        self.final_t_test = float(final_snap.t_infer_test)
         self.final_weights_abs = int(final_snap.weights_abs)
 
         print(
-            f"[PIPE] FINAL: Q={self.final_Q:.4f} | t={self.final_t:.3f}s | "
+            f"[PIPE] FINAL: Q={self.final_Q_test:.4f} | t={self.final_t_test:.3f}s | "
             f"weights_abs={self.final_weights_abs} | steps={self.iterations}"
         )
 

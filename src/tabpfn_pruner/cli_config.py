@@ -38,7 +38,7 @@ class RunConfig:
     sp_attempts_per_width: int = 5
 
     qt_avg: str = "macro"
-    test_size: float = 0.2
+    split_pct: List[int] = field(default_factory=lambda: [60, 20, 20])
 
     iterator: str = DEFAULT_ITERATOR
 
@@ -79,6 +79,27 @@ def parse_pipeline_order(raw: Optional[str]) -> Optional[List[str]]:
 
     return parts
 
+def _parse_split_pct(raw: str) -> List[int]:
+    s = str(raw).strip()
+    if not s:
+        raise argparse.ArgumentTypeError("--split-pct darf nicht leer sein (z.B. '60,20,20').")
+
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError("--split-pct muss GENAU 3 Werte enthalten (z.B. '60,20,20').")
+
+    try:
+        vals = [int(p) for p in parts]
+    except ValueError as e:
+        raise argparse.ArgumentTypeError("--split-pct muss aus int Prozentwerten bestehen.") from e
+
+    if any(v <= 0 for v in vals):
+        raise argparse.ArgumentTypeError("--split-pct: alle Werte müssen > 0 sein.")
+    if sum(vals) != 100:
+        raise argparse.ArgumentTypeError("--split-pct: Summe muss 100 ergeben.")
+
+    return vals
+
 
 def _parse_metric(raw: str) -> str:
     m = str(raw).strip().lower()
@@ -105,16 +126,6 @@ def _parse_qt_pct(raw: str) -> float:
         raise argparse.ArgumentTypeError(f"qt-pct muss float sein: {raw}") from e
     if not (0.0 <= v < 100.0):
         raise argparse.ArgumentTypeError("qt-pct muss im Intervall [0, 100) liegen.")
-    return v
-
-
-def _parse_test_size(raw: str) -> float:
-    try:
-        v = float(raw)
-    except ValueError as e:
-        raise argparse.ArgumentTypeError(f"test-size muss float sein: {raw}") from e
-    if not (0.0 < v < 1.0):
-        raise argparse.ArgumentTypeError("test-size muss im Intervall (0, 1) liegen.")
     return v
 
 
@@ -275,7 +286,14 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
 
     metric = _parse_metric(str(get_opt("metric", "ac")))
     qt_avg = _parse_qt_avg(str(get_opt("qt_avg", "macro")))
-    test_size = _parse_test_size(str(get_opt("test_size", 0.2)))
+    split_raw = get_opt("split_pct", [60, 20, 20])
+
+    if isinstance(split_raw, list):
+        split_pct = [int(x) for x in split_raw]
+        if len(split_pct) != 3 or sum(split_pct) != 100 or any(x <= 0 for x in split_pct):
+            raise ValueError("Runner-JSON: split_pct muss 3 positive Prozentwerte enthalten, Summe=100.")
+    else:
+        split_pct = _parse_split_pct(str(split_raw))
 
     target_col = params.get("target_col", None)
 
@@ -324,7 +342,7 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
         sp_num_intervals=sp_num_intervals,
         sp_attempts_per_width=sp_attempts_per_width,
         qt_avg=qt_avg,
-        test_size=test_size,
+        split_pct=split_pct,
         iterator=iterator,
         prepruner=prepruner,
         explorer_min_intervals=explorer_min_intervals,
@@ -479,10 +497,10 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         help="Averaging für Metriken: micro oder macro (Standard: macro).",
     )
     parser.add_argument(
-        "--test-size",
-        type=_parse_test_size,
-        default=0.2,
-        help="Testset-Anteil für den Train/Test-Split (Standard: 0.2).",
+        "--split-pct",
+        type=_parse_split_pct,
+        default=[60, 20, 20],
+        help="3-Split in Prozent: context,pruning_val,final_test (Default: 60,20,20). Summe muss 100 sein.",
     )
 
     parser.add_argument(

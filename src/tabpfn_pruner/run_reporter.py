@@ -40,8 +40,8 @@ class RunReporter:
         if not steps:
             print("  (keine Schritte)")
         else:
-            base_Q = float(pipeline.base_Q) if pipeline.base_Q is not None else float("nan")
-            base_t = float(pipeline.base_t) if pipeline.base_t is not None else float("nan")
+            base_Q = float(pipeline.base_Q_val) if pipeline.base_Q_val is not None else float("nan")
+            base_t = float(pipeline.base_t_val) if pipeline.base_t_val is not None else float("nan")
             base_nz = int(pipeline.base_nonzero) if pipeline.base_nonzero is not None else 0
 
             print(f"  BASE: {metric}={base_Q:.4f}, t={base_t:.3f}s, nonzero={base_nz}")
@@ -93,6 +93,6 @@ class RunReporter:
                 )
 
         print()
-        final_Q = float(pipeline.final_Q) if pipeline.final_Q is not None else float("nan")
-        final_t = float(pipeline.final_t) if pipeline.final_t is not None else float("nan")
+        final_Q = float(pipeline.final_Q_test) if pipeline.final_Q_test is not None else float("nan")
+        final_t = float(pipeline.final_t_test) if pipeline.final_t_test is not None else float("nan")
         print(f"Final {metric}={final_Q:.4f} | t_infer_final={final_t:.3f}s")

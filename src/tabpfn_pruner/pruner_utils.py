@@ -23,10 +23,16 @@ SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
 @dataclass
 class TabPFNContext:
     clf: TabPFNClassifier
+
     X_train: pd.DataFrame
     y_train: np.ndarray
+
     X_val: pd.DataFrame
     y_val: np.ndarray
+
+    X_test: pd.DataFrame
+    y_test: np.ndarray
+
     target_used: str
     device: str
 
@@ -38,20 +44,10 @@ class ModelSnapshot:
     structs_prunable: int
     weights_active_abs: int
     structs_active_abs: int
-    Q: float
-    t_infer: float
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "weights_abs": int(self.weights_abs),
-            "weights_prunable": int(self.weights_prunable),
-            "structs_abs": int(self.structs_abs),
-            "structs_prunable": int(self.structs_prunable),
-            "weights_active_abs": int(self.weights_active_abs),
-            "structs_active_abs": int(self.structs_active_abs),
-            "Q": float(self.Q),
-            "t_infer": float(self.t_infer),
-        }
+    Q_val: float
+    t_infer_val: float
+    Q_test: Optional[float] = None
+    t_infer_test: Optional[float] = None
     
     def print(self, *, log_label: str, tag: Optional[str] = None) -> None:
         t = tag or "SNAP"
@@ -67,37 +63,6 @@ class ModelSnapshot:
 class QualityResult:
     metric_name: str
     metric_value: float
-
-class PrunerResult:
-    label: str
-    kind: str
-
-    Q: float
-    t_infer: float
-    nonzero: int
-
-    weights_abs: int
-    weights_prunable: int
-    structs_abs: int
-    structs_prunable: int
-    weights_active_abs: int
-    structs_active_abs: int
-
-    seeds_tried: list[int] = field(default_factory=list)
-    num_seeds: int = 0
-    seeds_from_outside: bool = False
-    best_seed: Optional[int] = None
-
-    interval_width_start_pct: float = 0.0
-    interval_width_final_pct: float = 0.0
-    accepted_intervals: list[tuple[float, float]] = field(default_factory=list)
-
-    top_level_success: bool = False
-    had_multi_candidate: bool = False
-
-    n_label: float = 0.0
-
-    state: Optional[dict[str, Any]] = None
 
 class PrunerUtils:
     @staticmethod
@@ -129,11 +94,25 @@ class PrunerUtils:
     def init_tabpfn(
         openml_id: int,
         target_col: Optional[str] = None,
-        test_size: float = 0.2,
+        split_pct: List[int] = None,
         random_state: int = 42,
         device: Optional[str] = None,
     ) -> TabPFNContext:
         t0: float = time.perf_counter()
+
+        if split_pct is None:
+            split_pct = [60, 20, 20]
+
+        if len(split_pct) != 3:
+            raise ValueError("split_pct muss GENAU 3 Werte enthalten: [context, pruning_val, final_test].")
+        if any(v <= 0 for v in split_pct):
+            raise ValueError("split_pct: alle Werte müssen > 0 sein.")
+        if sum(split_pct) != 100:
+            raise ValueError("split_pct: Summe muss 100 ergeben.")
+
+        ctx_pct, val_pct, test_pct = split_pct
+        test_size_total = test_pct / 100.0
+        val_size_of_trainval = val_pct / (ctx_pct + val_pct)
 
         data_frame, target_used = PrunerUtils._load_openml_dataset(
             openml_id=openml_id,
@@ -144,23 +123,37 @@ class PrunerUtils:
         y: np.ndarray = data_frame[target_used].to_numpy()
         print(f"Feature-Matrix: {x.shape} | Zielvektor: {y.shape}")
 
-        print("Erzeuge Train/Validation-Split ...")
-        X_train, X_val, y_train, y_val = train_test_split(
+        print(f"Erzeuge 3-Split (context/val/test) = {ctx_pct}/{val_pct}/{test_pct} ...")
+
+        X_trainval, X_test, y_trainval, y_test = train_test_split(
             x,
             y,
-            test_size=test_size,
+            test_size=test_size_total,
             random_state=random_state,
             stratify=y,
         )
-        print(f"Train: {X_train.shape[0]} | Val: {X_val.shape[0]}")
+
+        X_train, X_val, y_train, y_val = train_test_split(
+            X_trainval,
+            y_trainval,
+            test_size=val_size_of_trainval,
+            random_state=random_state,
+            stratify=y_trainval,
+        )
+
+        print(
+            f"Context: {X_train.shape[0]} | "
+            f"Pruning-Val: {X_val.shape[0]} | "
+            f"Final-Test: {X_test.shape[0]}"
+        )
 
         dev: str = PrunerUtils._resolve_device(device)
 
         clf: TabPFNClassifier = TabPFNClassifier(
-            device=dev, 
-            ignore_pretraining_limits=True
+            device=dev,
+            ignore_pretraining_limits=True,
         )
-        print("Initialisiere TabPFN (fit) ...")
+        print("Initialisiere TabPFN")
         t_fit: float = time.perf_counter()
         clf.fit(X_train, y_train)
         print(f"Initialisierung abgeschlossen. Dauer: {time.perf_counter() - t_fit:.2f}s")
@@ -172,22 +165,35 @@ class PrunerUtils:
             y_train=y_train,
             X_val=X_val,
             y_val=y_val,
+            X_test=X_test,
+            y_test=y_test,
             target_used=target_used,
-            device=dev
+            device=dev,
         )
 
+    @staticmethod
     def compute_quality(
         ctx: TabPFNContext,
         metric: str,
         average: str = "macro",
+        *,
+        split: str = "val",  # "val" or "test"
     ) -> QualityResult:
         m: str = metric.lower()
         if m not in SUPPORTED_METRICS:
             raise ValueError(f"Unbekannte Metrik: {m}. Erlaubt: {sorted(SUPPORTED_METRICS)}")
 
-        y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
+        split_l = str(split).strip().lower()
+        if split_l == "val":
+            X_eval = ctx.X_val
+            y_true = ctx.y_val
+        elif split_l == "test":
+            X_eval = ctx.X_test
+            y_true = ctx.y_test
+        else:
+            raise ValueError("split muss 'val' oder 'test' sein.")
 
-        y_true: np.ndarray = ctx.y_val
+        y_proba: np.ndarray = ctx.clf.predict_proba(X_eval)
         y_pred: np.ndarray = np.argmax(y_proba, axis=1)
 
         classes: Optional[np.ndarray] = getattr(ctx.clf, "classes_", None)
@@ -197,11 +203,8 @@ class PrunerUtils:
                 class_to_idx: dict = {label: idx for idx, label in enumerate(classes)}
                 y_true_idx: np.ndarray = np.array([class_to_idx[val] for val in y_true], dtype=int)
             else:
-                if not np.array_equal(np.sort(np.unique(y_true)), np.sort(np.unique(y_pred))):
-                    class_to_idx = {label: idx for idx, label in enumerate(classes)}
-                    y_true_idx = np.array([class_to_idx[val] for val in y_true], dtype=int)
-                else:
-                    y_true_idx = y_true
+                class_to_idx = {label: idx for idx, label in enumerate(classes)}
+                y_true_idx = np.array([class_to_idx.get(val, val) for val in y_true], dtype=int)
         else:
             y_true_idx = y_true
 
@@ -231,14 +234,17 @@ class PrunerUtils:
         return QualityResult(metric_name=m, metric_value=val)
 
 
+
     @staticmethod
     def evaluate_Q(
         ctx: TabPFNContext,
         metric: str,
         average: str,
+        *,
+        split: str = "val",
     ) -> Tuple[float, float]:
         t0 = time.perf_counter()
-        q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
+        q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split=split)
         dt = time.perf_counter() - t0
         return float(q.metric_value), float(dt)
     
@@ -249,14 +255,21 @@ class PrunerUtils:
         metric: str,
         average: str,
         backbone: nn.Module,
+        also_test: bool = True,
     ) -> tuple["QualityResult", ModelSnapshot]:
-        """
-        Führt compute_quality aus, misst die Zeit und erzeugt einen ModelSnapshot (inkl. Q und t_infer).
-        Gibt zusätzlich das QualityResult zurück, weil du evtl. metric_name etc. brauchst.
-        """
         t0 = time.perf_counter()
-        q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average)
-        dt = time.perf_counter() - t0
+        q_val: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="val")
+        dt_val = time.perf_counter() - t0
+
+        q_test_val: Optional[float] = None
+        dt_test_val: Optional[float] = None
+
+        if also_test:
+            t1 = time.perf_counter()
+            q_test: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="test")
+            dt_test = time.perf_counter() - t1
+            q_test_val = float(q_test.metric_value)
+            dt_test_val = float(dt_test)
 
         snap = ModelSnapshot(
             weights_abs=int(PrunerUtils.get_current_weights_abs(backbone)),
@@ -265,10 +278,14 @@ class PrunerUtils:
             structs_prunable=int(PrunerUtils.get_current_structures_prunable(backbone)),
             weights_active_abs=int(PrunerUtils.get_current_weights_active_abs(backbone)),
             structs_active_abs=int(PrunerUtils.get_current_structures_active_abs(backbone)),
-            Q=float(q.metric_value),
-            t_infer=float(dt),
+            Q_val=float(q_val.metric_value),
+            t_infer_val=float(dt_val),
+            Q_test=q_test_val,
+            t_infer_test=dt_test_val,
         )
-        return q, snap
+
+        return q_val, snap
+
 
     @staticmethod
     def find_backbone_in_classifier(clf: TabPFNClassifier) -> nn.Module:
@@ -288,80 +305,84 @@ class PrunerUtils:
         return copy.deepcopy(module.state_dict())
     
     @staticmethod
+    def _linear_modules(backbone: nn.Module, *, prunable_only: bool) -> list[nn.Linear]:
+        mods: list[nn.Linear] = []
+        for name, m in backbone.named_modules():
+            if not isinstance(m, nn.Linear):
+                continue
+            if prunable_only:
+                if not (name.startswith("transformer_encoder.layers.") and ".mlp." in name):
+                    continue
+            if hasattr(m, "weight") and isinstance(m.weight, torch.Tensor):
+                mods.append(m)
+        return mods
+
+    @staticmethod
+    def _count_active_outputs(m: nn.Linear) -> int:
+        W = m.weight
+        mask = getattr(m, "weight_mask", None)
+
+        if mask is not None:
+            M = mask
+        else:
+            M = (W != 0)
+
+        row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
+
+        b = getattr(m, "bias", None)
+        if isinstance(b, torch.Tensor):
+            row_active = row_active | (b != 0)
+
+        return int(row_active.sum().item())
+
+    @staticmethod
     def get_current_weights_abs(backbone: nn.Module) -> int:
-        """
-        Absolute Anzahl aller Gewichte (Parameter-Elemente) im gesamten Modell.
-        """
         total = 0
         for p in backbone.parameters():
             if p is None:
                 continue
             total += p.numel()
         return int(total)
-
+    
     @staticmethod
-    def count_nonzero_params(backbone: nn.Module) -> int:
-        """
-        Anzahl aktuell aktiver (nonzero) Parameter-Elemente.
-        """
+    def get_current_weights_active_abs(backbone: nn.Module) -> int:
         total = 0
-        for p in backbone.parameters():
-            if p is None:
-                continue
-            total += int((p != 0).sum().item())
+        with torch.no_grad():
+            for p in backbone.parameters():
+                if p is None:
+                    continue
+                total += int((p != 0).sum().item())
         return int(total)
-
-
+    
     @staticmethod
     def get_current_weights_prunable(backbone: nn.Module) -> int:
-        """
-        Gibt die aktuell Anzahl der prunable Gewichte zurück. Die Anzahl bezieht sich nur auf den MLP Layer.
-        """
-        params_to_prune: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
-        return PrunerUtils.remaining_active_weights(params_to_prune)
-
-    @staticmethod
-    def _collect_prunable_linear_modules(backbone: nn.Module) -> List[nn.Linear]:
-        modules: List[nn.Linear] = []
-        for name, module in backbone.named_modules():
-            if not isinstance(module, nn.Linear):
-                continue
-            if not (name.startswith("transformer_encoder.layers.") and ".mlp." in name):
-                continue
-            if hasattr(module, "weight"):
-                modules.append(module)
-        return modules
-
-    @staticmethod
-    def _remaining_active_outputs_for_module(m: nn.Linear) -> int:
-        W = m.weight
-        mask = getattr(m, "weight_mask", None)
-        if mask is not None:
-            M = mask
-        else:
-            M = (W != 0).to(W.dtype)
-
-        row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
-        return int(row_active.sum().item())
-
+        total = 0
+        for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
+            total += int(m.weight.numel())
+        return int(total)
+    
     @staticmethod
     def get_current_structures_abs(backbone: nn.Module) -> int:
-        modules = PrunerUtils._collect_prunable_linear_modules(backbone)
         total = 0
-        for m in modules:
-            W = getattr(m, "weight", None)
-            if isinstance(W, torch.Tensor):
-                total += int(W.size(0))
+        for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
+            total += int(m.weight.size(0))
         return int(total)
-
+    
     @staticmethod
     def get_current_structures_prunable(backbone: nn.Module) -> int:
-        modules = PrunerUtils._collect_prunable_linear_modules(backbone)
-        total_active = 0
+        total = 0
         with torch.no_grad():
-            for m in modules:
-                total_active += PrunerUtils._remaining_active_outputs_for_module(m)
-        return int(total_active)
+            for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
+                total += PrunerUtils._count_active_outputs(m)
+        return int(total)
+    
+    @staticmethod
+    def get_current_structures_active_abs(backbone: nn.Module) -> int:
+        total = 0
+        with torch.no_grad():
+            for m in PrunerUtils._linear_modules(backbone, prunable_only=False):
+                total += PrunerUtils._count_active_outputs(m)
+        return int(total)
 
     @staticmethod
     def collect_prunable_params(backbone: nn.Module) -> List[Tuple[nn.Module, str]]:
@@ -379,28 +400,6 @@ class PrunerUtils:
                 params.append((module, "weight"))
 
         return params
-    
-    @staticmethod
-    def get_current_weights_active_abs(backbone: nn.Module) -> int:
-        return int(PrunerUtils.count_nonzero_params(backbone))
-
-    @staticmethod
-    def _collect_all_linear_modules(backbone: nn.Module) -> List[nn.Linear]:
-        modules: List[nn.Linear] = []
-        for _, module in backbone.named_modules():
-            if isinstance(module, nn.Linear) and hasattr(module, "weight"):
-                modules.append(module)
-        return modules
-
-    @staticmethod
-    def get_current_structures_active_abs(backbone: nn.Module) -> int:
-        modules = PrunerUtils._collect_all_linear_modules(backbone)
-        total_active = 0
-        with torch.no_grad():
-            for m in modules:
-                total_active += PrunerUtils._remaining_active_outputs_for_module(m)
-        return int(total_active)
-
 
     @staticmethod
     def print_prunable_weights(backbone: nn.Module) -> None:
@@ -430,87 +429,8 @@ class PrunerUtils:
             )
 
         print("=== ENDE PRUNABLE WEIGHTS ===")
+  
 
-    @staticmethod
-    def remaining_active_weights(
-        params_to_prune: List[Tuple[nn.Module, str]]
-    ) -> int:
-        remaining: int = 0
-        for module, name in params_to_prune:
-            mask = getattr(module, f"{name}_mask", None)
-            if mask is not None:
-                remaining += int(mask.sum().item())
-            else:
-                weight = getattr(module, name).detach()
-                remaining += int((weight != 0).sum().item())
-        return remaining
-
-    @staticmethod
-    def bake_pruning(params_to_prune: List[Tuple[nn.Module, str]]) -> None:
-        for module, name in params_to_prune:
-            if hasattr(module, f"{name}_mask"):
-                prune.remove(module, name)
-
-    @staticmethod
-    def get_weights_by_seed(
-        backbone: nn.Module,
-        params_to_prune: List[Tuple[nn.Module, str]],
-        k: int,
-        seed: int,
-    ) -> int:
-        remaining_before: int = PrunerUtils.remaining_active_weights(params_to_prune)
-
-        total_elems: int = 0
-        numels_per_param: List[int] = []
-        for module, name in params_to_prune:
-            weight: torch.Tensor = getattr(module, name)
-            n_elements: int = weight.numel()
-            numels_per_param.append(n_elements)
-            total_elems += n_elements
-
-        if total_elems == 0:
-            return 0
-
-        active_global: torch.Tensor = torch.zeros(total_elems, dtype=torch.bool)
-        offset: int = 0
-        for (module, name), n_elements in zip(params_to_prune, numels_per_param):
-            weight = getattr(module, name).detach()
-            active_local: torch.Tensor = (weight != 0).view(-1).cpu()
-            active_global[offset: offset + n_elements] = active_local
-            offset += n_elements
-
-        active_indices: torch.Tensor = active_global.nonzero(as_tuple=False).view(-1)
-        num_active: int = int(active_indices.numel())
-        if num_active == 0:
-            return 0
-
-        k_eff: int = min(k, num_active)
-
-        generator: torch.Generator = torch.Generator()
-        generator.manual_seed(int(seed))
-        permutation: torch.Tensor = torch.randperm(num_active, generator=generator)
-        chosen_global: torch.Tensor = active_indices[permutation[:k_eff]]
-
-        offset = 0
-        with torch.no_grad():
-            for (module, name), n_elements in zip(params_to_prune, numels_per_param):
-                weight = getattr(module, name)
-                end: int = offset + n_elements
-
-                mask_local: torch.Tensor = (chosen_global >= offset) & (chosen_global < end)
-                if mask_local.any():
-                    idx_local: torch.Tensor = chosen_global[mask_local] - offset
-                    weight_flat: torch.Tensor = weight.data.view(-1)
-                    idx_local_device: torch.Tensor = idx_local.to(weight_flat.device)
-                    weight_flat[idx_local_device] = 0.0
-
-                offset = end
-
-        new_params: List[Tuple[nn.Module, str]] = PrunerUtils.collect_prunable_params(backbone)
-        remaining_after: int = PrunerUtils.remaining_active_weights(new_params)
-        removed: int = int(remaining_before - remaining_after)
-        return removed
-    
     @staticmethod
     def compute_val_proba(ctx: TabPFNContext) -> np.ndarray:
         y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
@@ -664,11 +584,6 @@ class PrunerUtils:
     def build_active_global_indices_for_prunable_params(
         params_to_prune: List[Tuple[nn.Module, str]]
     ) -> Tuple[torch.Tensor, List[int]]:
-        """
-        Returns:
-        active_indices: LongTensor [num_active] im globalen Flatten-Indexraum (nur nonzero)
-        numels_per_param: List[int] zum global->lokal Mapping
-        """
         total_elems = 0
         numels_per_param: List[int] = []
         for module, name in params_to_prune:

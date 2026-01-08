@@ -33,32 +33,12 @@ class BaseIterator:
         self.done: bool = False
         self.last_step: Optional["PrunerStep"] = None
 
-    def _make(self, shortname: str) -> BasePruner:
-        return self._factory.create(str(shortname).strip().upper())
-
-    def _backbone(self, ctx: TabPFNContext) -> nn.Module:
-        return PrunerUtils.find_backbone_in_classifier(ctx.clf)
-
-    def _snapshot_state(self, ctx: TabPFNContext) -> dict:
-        return PrunerUtils.snapshot_state_dict(self._backbone(ctx))
-
     def _restore_state(self, ctx: TabPFNContext, state: dict) -> None:
-        self._backbone(ctx).load_state_dict(state)
-
-    def _nonzero_now(self, ctx: TabPFNContext) -> int:
-        return int(PrunerUtils.count_nonzero_params(self._backbone(ctx)))
-
-    def _eval_Q(self, ctx: TabPFNContext) -> Tuple[float, float]:
-        return PrunerUtils.evaluate_Q(ctx, self.metric, self.average)
+        PrunerUtils.find_backbone_in_classifier(ctx.clf).load_state_dict(state)
 
     def _next_step_index(self) -> int:
         self.step_index += 1
         return self.step_index
-
-    def reset(self) -> None:
-        self.step_index = 0
-        self.done = False
-        self.last_step = None
 
     def next(self, ctx: TabPFNContext) -> Optional["BasePruner"]:
         raise NotImplementedError

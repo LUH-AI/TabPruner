@@ -13,7 +13,7 @@ import torch
 
 from cli_config import RunConfig
 from pruner_pipeline import PrunerPipeline
-from pruner_utils import PrunerUtils
+from pruner_utils import ModelSnapshot, PrunerUtils
 from cli_utils import Tee
 
 
@@ -89,7 +89,7 @@ class RunIO:
             "metric": cfg.metric,
             "qt_pct": cfg.qt_pct,
             "qt_avg": cfg.qt_avg,
-            "test_size": cfg.test_size,
+            "split_pct": cfg.split_pct,
             "pipeline_order": cfg.pipeline_order,
 
             "iterations": effective_iterations,
@@ -117,7 +117,7 @@ class RunIO:
 
     def save_checkpoints(
         self,
-        pipeline,
+        pipeline: PrunerPipeline,
         run_dir: str,
         base_nonzero: int,
         base_metric_name: str,
@@ -125,20 +125,13 @@ class RunIO:
         checkpoints_dir = os.path.join(run_dir, "checkpoints")
         os.makedirs(checkpoints_dir, exist_ok=True)
 
-        for i, pruner in enumerate(getattr(pipeline, "steps", []) or [], start=1):
-            state = getattr(pruner, "last_state", None)
-            if state is None:
-                print(f"Warnung: Pruner {i} hat keinen last_state – überspringe Checkpoint.")
-                continue
+        for i, pruner in enumerate(pipeline.steps, start=1):
 
-            snap = getattr(pruner, "last_snapshot", None)
-            if snap is None:
-                print(f"Warnung: Pruner {i} hat keinen last_snapshot – überspringe Checkpoint.")
-                continue
+            snap: ModelSnapshot = pruner.last_snapshot
 
-            nonzero_cp = int(getattr(snap, "weights_active_abs", 0))
-            Q = float(getattr(snap, "Q", 0.0))
-            t_infer = float(getattr(snap, "t_infer", 0.0))
+            nonzero_cp = snap.weights_active_abs
+            Q = snap.Q_test
+            t_infer = snap.t_infer_test
 
             pct_pruned = 0.0
             if base_nonzero > 0:
@@ -152,11 +145,11 @@ class RunIO:
                 f"Quality={quality_pct:.2f}.pt"
             )
             checkpoint_path = os.path.join(checkpoints_dir, fname)
-            torch.save(state, checkpoint_path)
+            torch.save(pruner.last_state, checkpoint_path)
 
             sparse_fname = fname.replace(".pt", "_sparse.pt")
             sparse_path = os.path.join(checkpoints_dir, sparse_fname)
-            sparse_ckpt = PrunerUtils.state_dict_to_sparse_checkpoint(state)
+            sparse_ckpt = PrunerUtils.state_dict_to_sparse_checkpoint(pruner.last_state)
             torch.save(sparse_ckpt, sparse_path)
 
             print(
@@ -168,7 +161,7 @@ class RunIO:
                 f"  -> Sparsity-Checkpoint: {sparse_path}"
             )
 
-    def save_final_model(self, pipeline, run_dir: str) -> str:
+    def save_final_model(self, pipeline: PrunerPipeline, run_dir: str) -> str:
         final_path = os.path.join(run_dir, "pruned_tab_pfn_final.pt")
         torch.save(pipeline.final_state, final_path)
         print(f"Final gespeichert: {final_path}")

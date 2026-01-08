@@ -17,13 +17,14 @@ PY_EXPERIMENTER:
         metric: { type: VARCHAR(20), values: ["f1"] }
         qt_pct: { type: DOUBLE, values: [10.0] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
-        test_size: { type: DOUBLE, values: [0.2] }
-        pipeline_order: { type: VARCHAR(50), values: ["sp,up"] }
+        split_pct: { type: VARCHAR, values: ["60,20,20"] }
+
+        pipeline_order: { type: VARCHAR(50), values: ["up,sp"] }
 
         iterations: { type: INT, values: [2] }
         pruners: { type: VARCHAR(50), values: ["sp,up"] }
 
-        iterator: { type: VARCHAR(20), values: ["search"] }
+        iterator: { type: VARCHAR(20), values: ["fixed"] }
         prepruner: { type: VARCHAR(20), values: ["tbp"] }
 
         explorer_min_intervals: { type: INT, values: [3] }
@@ -36,49 +37,25 @@ PY_EXPERIMENTER:
         sp_attempts_per_width: { type: INT, values: [5] }
 
       resultfields:
-        final_Q: DOUBLE
-        final_infer_time_s: DOUBLE
+        final_Q_test: DOUBLE
+        final_infer_time_test_s: DOUBLE
         iterations_done: INT
 
     logtables:
-      base_snapshot:
-
-        weights_abs: BIGINT
-        weights_prunable: BIGINT
-        structs_abs: BIGINT
-        structs_prunable: BIGINT
-        weights_active_abs: BIGINT
-        structs_active_abs: BIGINT
-
-
-        t_infer: DOUBLE
-        Q: DOUBLE
-
       pipeline_steps:
-        step: INT
-        kind: VARCHAR(10)
-        seed: BIGINT
-        intervals_json: TEXT
+          step: INT
+          kind: VARCHAR(20)
 
-        weights_abs: BIGINT
-        weights_prunable: BIGINT
-        structs_abs: BIGINT
-        structs_prunable: BIGINT
-        weights_active_abs: BIGINT
-        structs_active_abs: BIGINT
+          weights_abs: BIGINT
+          weights_prunable: BIGINT
+          structs_abs: BIGINT
+          structs_prunable: BIGINT
+          weights_active_abs: BIGINT
+          structs_active_abs: BIGINT
 
-        t_infer: DOUBLE
-        Q: DOUBLE
+          t_infer_val: DOUBLE
+          Q_val: DOUBLE
+          t_infer_test: DOUBLE
+          Q_test: DOUBLE
 
-      tbp_removed_blocks:
-        block_index: INT
-
-        weights_abs: BIGINT
-        weights_prunable: BIGINT
-        structs_abs: BIGINT
-        structs_prunable: BIGINT
-        weights_active_abs: BIGINT
-        structs_active_abs: BIGINT
-
-        t_infer: DOUBLE
-        Q: DOUBLE
+          meta: TEXT

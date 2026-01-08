@@ -64,7 +64,7 @@ class TransformerBlockPruner(BasePruner):
     @property
     def failed_blocks_sorted(self) -> List[TransformerBlockCandidate]:
         arr = [b for b in self.blocks if b.tested and not b.success]
-        arr.sort(key=lambda x: float(x.snapshot.Q) if x.snapshot is not None else float("-inf"), reverse=True)
+        arr.sort(key=lambda x: float(x.snapshot.Q_val) if x.snapshot is not None else float("-inf"), reverse=True)
         return arr
 
     def get_pruner_step(self, step_index: int) -> PrunerStep:
@@ -162,20 +162,20 @@ class TransformerBlockPruner(BasePruner):
                 self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
                 cand.tested = True
 
-                cand_Q = float(cand.snapshot.Q) if cand.snapshot is not None else float("-inf")
-                cand_t = float(cand.snapshot.t_infer) if cand.snapshot is not None else 0.0
+                cand_Q_val = float(cand.snapshot.Q_val) if cand.snapshot is not None else float("-inf")
+                cand_t_val = float(cand.snapshot.t_infer_val) if cand.snapshot is not None else 0.0
 
-                if cand_Q >= float(self.qt_abs):
+                if cand_Q_val >= float(self.qt_abs):
                     cand.success = True
                     print(
                         f"[TBP] REMOVE {i} | params={cand.block_params} | "
-                        f"{cand.metric.upper()}={cand_Q:.4f} >= QT_abs={self.qt_abs:.4f} | t={cand_t:.3f}s"
+                        f"{cand.metric.upper()}={cand_Q_val:.4f} >= QT_abs={self.qt_abs:.4f} | t={cand_t_val:.3f}s"
                     )
                 else:
                     cand.success = False
                     blocks[i] = original
                     print(
-                        f"[TBP] KEEP   {i} | {cand.metric.upper()}={cand_Q:.4f} < QT_abs={self.qt_abs:.4f} (Rollback)"
+                        f"[TBP] KEEP   {i} | {cand.metric.upper()}={cand_Q_val:.4f} < QT_abs={self.qt_abs:.4f} (Rollback)"
                     )
 
             except Exception as e:
@@ -234,11 +234,11 @@ class TransformerBlockPruner(BasePruner):
                 cand.success = True
                 self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
 
-                cand_Q = float(cand.snapshot.Q) if cand.snapshot is not None else float("-inf")
-                cand_t = float(cand.snapshot.t_infer) if cand.snapshot is not None else 0.0
+                cand_Q_val = float(cand.snapshot.Q_val) if cand.snapshot is not None else float("-inf")
+                cand_t_val = float(cand.snapshot.t_infer_val) if cand.snapshot is not None else 0.0
                 print(
                     f"[TBP/REPLAY] already-passthrough {i} | params=0 | "
-                    f"{cand.metric.upper()}={cand_Q:.4f} | t={cand_t:.3f}s"
+                    f"{cand.metric.upper()}={cand_Q_val:.4f} | t={cand_t_val:.3f}s"
                 )
                 continue
 
@@ -248,12 +248,12 @@ class TransformerBlockPruner(BasePruner):
 
             self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
 
-            cand_Q = float(cand.snapshot.Q) if cand.snapshot is not None else float("-inf")
-            cand_t = float(cand.snapshot.t_infer) if cand.snapshot is not None else 0.0
+            cand_Q_val = float(cand.snapshot.Q_val) if cand.snapshot is not None else float("-inf")
+            cand_t_val = float(cand.snapshot.t_infer_val) if cand.snapshot is not None else 0.0
 
             print(
                 f"[TBP/REPLAY] removed {i} | params={cand.block_params} | "
-                f"{cand.metric.upper()}={cand_Q:.4f} | t={cand_t:.3f}s"
+                f"{cand.metric.upper()}={cand_Q_val:.4f} | t={cand_t_val:.3f}s"
             )
 
         state = PrunerUtils.snapshot_state_dict(backbone)

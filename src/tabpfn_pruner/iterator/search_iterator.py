@@ -9,7 +9,6 @@ from pruner.pruner_step import PrunerStep
 from pruner.pruner_factory_registry import PrunerFactoryRegistry
 from pruner_utils import PrunerUtils, TabPFNContext
 
-
 class SearchIterator(BaseIterator):
     def __init__(
         self,
@@ -43,20 +42,13 @@ class SearchIterator(BaseIterator):
         self.base_val_proba = None
         self._kl_base_ready = False
 
-    def reset(self) -> None:
-        super().reset()
-        self._did_pre = False
-        self._iters_done = 0
-        self.base_val_proba = None
-        self._kl_base_ready = False
-
     def _ensure_kl_base(self, ctx: TabPFNContext) -> None:
         if self._kl_base_ready:
             return
         try:
             self.base_val_proba = PrunerUtils.compute_val_proba(ctx)
         except Exception as exc:
-            print(f"[SEARCH/KL] Warnung: base_val_proba nicht verfügbar: {exc}")
+            print(f"[SEARCH/KL] base_val_proba nicht verfügbar: {exc}")
             self.base_val_proba = None
         self._kl_base_ready = True
 
@@ -79,7 +71,7 @@ class SearchIterator(BaseIterator):
 
         if (not self._did_pre) and self.prepruner:
             self._did_pre = True
-            p = self._make(self.prepruner)
+            p = self._factory.create(str(self.prepruner).strip().upper())
 
             self._run_candidate(p)
             self.on_prepruner_finished(ctx)
@@ -92,8 +84,8 @@ class SearchIterator(BaseIterator):
             self.done = True
             return None
 
-        base_state = self._snapshot_state(ctx)
-        base_nz = self._nonzero_now(ctx)
+        base_state = PrunerUtils.snapshot_state_dict(PrunerUtils.find_backbone_in_classifier(ctx.clf))
+        base_nz = int(PrunerUtils.get_current_weights_active_abs(PrunerUtils.find_backbone_in_classifier(ctx.clf)))
 
         best_pruner: Optional[BasePruner] = None
         best_state: Optional[dict] = None
@@ -102,7 +94,7 @@ class SearchIterator(BaseIterator):
         best_q: Optional[float] = None
 
         for short in self.candidates:
-            pruner: BasePruner = self._make(short)
+            pruner: BasePruner = self._factory.create(str(short).strip().upper())
 
             self._restore_state(ctx, base_state)
             self._run_candidate(pruner)
@@ -110,11 +102,11 @@ class SearchIterator(BaseIterator):
             if pruner.last_state is None or pruner.last_snapshot is None:
                 continue
 
-            if float(pruner.last_snapshot.Q) < self.qt_abs:
+            if float(pruner.last_snapshot.Q_val) < self.qt_abs:
                 continue
 
             cand_nz = pruner.last_snapshot.weights_active_abs
-            cand_q = float(pruner.last_snapshot.Q)
+            cand_q = float(pruner.last_snapshot.Q_val)
 
             if cand_nz >= base_nz:
                 continue
@@ -125,7 +117,7 @@ class SearchIterator(BaseIterator):
                     self._restore_state(ctx, pruner.last_state)
                     cand_kl = float(PrunerUtils.kl_to_base(ctx, base_proba=self.base_val_proba, eps=1e-12))
                 except Exception as exc:
-                    print(f"[SEARCH/KL] Warnung: KL nicht berechnet für {short}: {exc}")
+                    print(f"[SEARCH/KL]: KL nicht berechnet für {short}: {exc}")
                     cand_kl = None
                 finally:
                     self._restore_state(ctx, base_state)
@@ -198,8 +190,8 @@ class SearchIterator(BaseIterator):
         self.last_step = PrunerStep(step_index=idx, shortname=best_pruner.shortname)
 
         if best_kl is not None:
-            print(f"[SEARCH] chose {best_pruner.shortname} | KL={best_kl:.6f} | weights_abs={best_nz} | Q={best_q:.4f}")
+            print(f"[SEARCH] chose {best_pruner.shortname} | KL={best_kl:.6f} | weights_abs={best_nz} | Q_val={best_q:.4f}")
         else:
-            print(f"[SEARCH] chose {best_pruner.shortname} | KL=n/a | weights_abs={best_nz} | Q={best_q:.4f}")
+            print(f"[SEARCH] chose {best_pruner.shortname} | KL=n/a | weights_abs={best_nz} | Q_val={best_q:.4f}")
 
         return best_pruner

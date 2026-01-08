@@ -15,8 +15,8 @@ if TYPE_CHECKING:
 class Interval:
     start_pct: float
     end_pct: float
-    Q: float = float("-inf")
-    t: float = 0.0
+    Q_val: float = float("-inf")
+    t_val: float = 0.0
     success: bool = False
 
 
@@ -114,9 +114,6 @@ class Explorer:
         for child in self.children:
             yield from child.iter_accepted_intervals()
 
-    def get_accepted_intervals_flat(self) -> List["Interval"]:
-        return list(self.iter_accepted_intervals())
-
     def search(self) -> None:
         p: "BaseIntervalPruner" = self.pruner
 
@@ -146,8 +143,8 @@ class Explorer:
             total_items = base_items + new_items
 
             if new_items <= 0:
-                it.Q = float("-inf")
-                it.t = 0.0
+                it.Q_val = float("-inf")
+                it.t_val = 0.0
                 it.success = False
                 continue
 
@@ -158,18 +155,18 @@ class Explorer:
             candidate_mask[idx] = True
 
             p._restore_base_state()
-            p._apply_candidate(p._backbone, p._active_ctx, candidate_mask)
+            p._apply_candidate(p._active_ctx, candidate_mask)
 
             Qn, dt = PrunerUtils.evaluate_Q(p.ctx, p.metric, p.average)
 
-            it.Q = float(Qn)
-            it.t = float(dt)
-            it.success = bool(it.Q >= float(p.qt_abs))
+            it.Q_val = float(Qn)
+            it.t_val = float(dt)
+            it.success = bool(it.Q_val >= float(p.qt_abs))
 
             print(
                 f"{p.log_lable} [{it.start_pct:.1f}%,{it.end_pct:.1f}%] "
                 f"items={total_items} (new={new_items}, base={base_items}) | "
-                f"Q={it.Q:.4f} | t={it.t:.3f}s | success={it.success}"
+                f"Q_val={it.Q_val:.4f} | t={it.t_val:.3f}s | success={it.success}"
             )
 
             if it.success:
@@ -194,7 +191,7 @@ class Explorer:
         if not refine_candidates:
             return
 
-        refine_candidates.sort(key=lambda x: (x.Q, -x.t), reverse=True)
+        refine_candidates.sort(key=lambda x: (x.Q_val, -x.t_val), reverse=True)
 
         for refine_it in refine_candidates:
             if self.intervals_remaining <= 0:

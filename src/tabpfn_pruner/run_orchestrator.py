@@ -17,13 +17,13 @@ class RunOrchestrator:
         ctx: TabPFNContext = PrunerUtils.init_tabpfn(
             openml_id=self.cfg.openml_id,
             target_col=self.cfg.target_col,
-            test_size=self.cfg.test_size,
+            split_pct=self.cfg.split_pct,
             random_state=42,
             device=None,
         )
 
         backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
-        base_nonzero = PrunerUtils.count_nonzero_params(backbone)
+        base_nonzero = PrunerUtils.get_current_weights_active_abs(backbone)
 
         print(f"Ausgangszustand: nonzero_total={base_nonzero}")
         print("=" * 60)
@@ -48,7 +48,7 @@ class RunOrchestrator:
         print(
             f"{base.metric_name.upper()}0={base.metric_value:.4f} | "
             f"{base.metric_name.upper()}_abs={qt_abs:.4f} | "
-            f"t_infer_base={base_snapshot.t_infer:.3f}s | "
+            f"t_infer_base={base_snapshot.t_infer_val:.3f}s | "
             f"w_abs={base_snapshot.weights_abs} | "
             f"w_prunable={base_snapshot.weights_prunable} | "
             f"s_abs={base_snapshot.structs_abs} | "

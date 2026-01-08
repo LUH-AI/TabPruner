@@ -40,30 +40,44 @@ class ExperimentRunner:
         explorer_min_intervals = int(p.get("explorer_min_intervals", 3))
         explorer_max_depth = int(p.get("explorer_max_depth", 2))
 
+        split_raw = p.get("split_pct", [60, 20, 20])
+
+        if isinstance(split_raw, int):
+            raise ValueError(
+                "split_pct wurde als einzelner int übergeben (z.B. 60). "
+            )
+
+        if isinstance(split_raw, str):
+            parts = [x.strip() for x in split_raw.split(",") if x.strip()]
+            split_pct = [int(x) for x in parts]
+        else:
+            split_pct = [int(x) for x in split_raw]
+
+        if len(split_pct) != 3:
+            raise ValueError("split_pct muss GENAU 3 Werte enthalten: [context, pruning_val, final_test].")
+        if any(x <= 0 for x in split_pct):
+            raise ValueError("split_pct: alle Werte müssen > 0 sein.")
+        if sum(split_pct) != 100:
+            raise ValueError("split_pct: Summe muss 100 ergeben.")
+
         cfg = RunConfig(
             openml_id=int(p["openml_id"]),
             target_col=p.get("target_col", None),
-
             metric=str(p.get("metric", "ac")),
             qt_pct=float(p.get("qt_pct", 10.0)),
             qt_avg=str(p.get("qt_avg", "macro")),
-            test_size=float(p.get("test_size", 0.2)),
+            split_pct=split_pct,
             pipeline_order=parse_pipeline_order(p.get("pipeline_order", None)),
             iterations=iterations,
-
             iterator=iterator,
             prepruner=prepruner,
             explorer_min_intervals=explorer_min_intervals,
             explorer_max_depth=explorer_max_depth,
-
             pruners=pruners,
-
             up_num_intervals=int(p.get("up_num_intervals", 10)),
             up_attempts_per_width=int(p.get("up_attempts_per_width", 5)),
-
             sp_num_intervals=int(p.get("sp_num_intervals", 10)),
             sp_attempts_per_width=int(p.get("sp_attempts_per_width", 5)),
-
             runner=None,
             pipeline_steps=None,
         )
@@ -86,27 +100,28 @@ class ExperimentRunner:
             pipeline: PrunerPipeline = orchestrator.run_pipeline(ctx, qt_abs)
 
             result_processor.process_results({
-                "final_Q": float(pipeline.final_Q),
-                "final_infer_time_s": float(pipeline.final_t),
+                "final_Q_test": float(pipeline.final_Q_test),
+                "final_infer_time_test_s": float(pipeline.final_t_test),
                 "iterations_done": int(pipeline.iterations),
             })
 
             global_step: int = 0
-            base_dict: Dict[str, Any] = base_snapshot.to_dict() or {}
 
             result_processor.process_logs({
                 "pipeline_steps": {
                     "step": global_step,
                     "kind": "BASE",
-                    "weights_abs": base_dict.get("weights_abs"),
-                    "weights_prunable": base_dict.get("weights_prunable"),
-                    "structs_abs": base_dict.get("structs_abs"),
-                    "structs_prunable": base_dict.get("structs_prunable"),
-                    "weights_active_abs": base_dict.get("weights_active_abs"),
-                    "structs_active_abs": base_dict.get("structs_active_abs"),
-                    "t_infer": base_dict.get("t_infer"),
-                    "Q": base_dict.get("Q"),
-                    "meta": json.dumps(base_dict),
+                    "weights_abs": base_snapshot.weights_abs,
+                    "weights_prunable": base_snapshot.weights_prunable,
+                    "structs_abs": base_snapshot.structs_abs,
+                    "structs_prunable": base_snapshot.structs_prunable,
+                    "weights_active_abs": base_snapshot.weights_active_abs,
+                    "structs_active_abs": base_snapshot.structs_active_abs,
+                    "t_infer_val": base_snapshot.t_infer_val,
+                    "Q_val": base_snapshot.Q_val,
+                    "t_infer_test": base_snapshot.t_infer_test,
+                    "Q_test": base_snapshot.Q_test,
+                    "meta": "",
                 }
             })
 
@@ -117,28 +132,25 @@ class ExperimentRunner:
                     for block in pruner.blocks:
                         if not block.success:
                             continue
-                        
+
                         snap = block.snapshot
                         if snap is None:
                             continue
-
-                        snap_dict: Dict[str, Any] = snap.to_dict() or {}
 
                         result_processor.process_logs({
                             "pipeline_steps": {
                                 "step": global_step,
                                 "kind": pruner.shortname,
-
-                                "weights_abs": snap_dict.get("weights_abs"),
-                                "weights_prunable": snap_dict.get("weights_prunable"),
-                                "structs_abs": snap_dict.get("structs_abs"),
-                                "structs_prunable": snap_dict.get("structs_prunable"),
-                                "weights_active_abs": snap_dict.get("weights_active_abs"),
-                                "structs_active_abs": snap_dict.get("structs_active_abs"),
-
-                                "t_infer": snap_dict.get("t_infer"),
-                                "Q": snap_dict.get("Q"),
-
+                                "weights_abs": snap.weights_abs,
+                                "weights_prunable": snap.weights_prunable,
+                                "structs_abs": snap.structs_abs,
+                                "structs_prunable": snap.structs_prunable,
+                                "weights_active_abs": snap.weights_active_abs,
+                                "structs_active_abs": snap.structs_active_abs,
+                                "t_infer_val": snap.t_infer_val,
+                                "Q_val": snap.Q_val,
+                                "t_infer_test": snap.t_infer_test,
+                                "Q_test": snap.Q_test,
                                 "meta": json.dumps({"block_idx": block.block_idx}),
                             }
                         })
@@ -150,18 +162,22 @@ class ExperimentRunner:
                 step_obj = pruner.get_pruner_step(step_index=global_step)
                 step_dict: Dict[str, Any] = step_obj.to_dict() or {}
 
+                snap = pruner.last_snapshot
+
                 result_processor.process_logs({
                     "pipeline_steps": {
                         "step": global_step,
                         "kind": pruner.shortname,
-                        "weights_abs": pruner.last_snapshot.weights_abs,
-                        "weights_prunable": pruner.last_snapshot.weights_prunable,
-                        "structs_abs": pruner.last_snapshot.structs_abs,
-                        "structs_prunable": pruner.last_snapshot.structs_prunable,
-                        "weights_active_abs": pruner.last_snapshot.weights_active_abs,
-                        "structs_active_abs": pruner.last_snapshot.structs_active_abs,
-                        "t_infer": pruner.last_snapshot.t_infer,
-                        "Q": pruner.last_snapshot.Q,
+                        "weights_abs": snap.weights_abs,
+                        "weights_prunable": snap.weights_prunable,
+                        "structs_abs": snap.structs_abs,
+                        "structs_prunable": snap.structs_prunable,
+                        "weights_active_abs": snap.weights_active_abs,
+                        "structs_active_abs": snap.structs_active_abs,
+                        "t_infer_val": snap.t_infer_val,
+                        "Q_val": snap.Q_val,
+                        "t_infer_test": snap.t_infer_test,
+                        "Q_test": snap.Q_test,
                         "meta": json.dumps(step_dict),
                     }
                 })
