@@ -11,20 +11,20 @@ PY_EXPERIMENTER:
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
 
-        openml_id: { type: INT, values: [37] }
+        openml_id: { type: INT, values: [1510, 15, 31, 37, 1590, 1461, 1067, 1068, 1053, 1485, 1486, 554, 40996, 6, 32, 28, 151, 1494, 4134, 46] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric: { type: VARCHAR(20), values: ["f1"] }
-        qt_pct: { type: DOUBLE, values: [10.0] }
+        qt_pct: { type: DOUBLE, values: [1.0, 5.0, 10.0] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
         split_pct: { type: VARCHAR, values: ["60,20,20"] }
 
-        pipeline_order: { type: VARCHAR(50), values: ["up,sp"] }
+        pipeline_order: { type: VARCHAR(50), values: ["sp,up"] }
 
-        iterations: { type: INT, values: [2] }
-        pruners: { type: VARCHAR(50), values: ["sp,up"] }
+        iterations: { type: INT, values: [100] }
+        pruners: { type: VARCHAR(50), values: ["sp", "up", "sp,up"] }
 
-        iterator: { type: VARCHAR(20), values: ["fixed"] }
+        iterator: { type: VARCHAR(20), values: ["search", "fixed"] }
         prepruner: { type: VARCHAR(20), values: ["tbp"] }
 
         explorer_min_intervals: { type: INT, values: [3] }
