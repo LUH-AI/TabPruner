@@ -5,7 +5,7 @@ numpy==2.0.2
 pandas==2.3.2
 scikit-learn==1.6.1
 openml==0.15.1
--e git+https://github.com/automl/TabPFN.git@bb0ffc7d5bc4315814075fffc74f0257fea5af4d#egg=tabpfn
+tabpfn==2.2.1
 
 torch==2.7.0+cu128
 torchvision==0.22.0+cu128
@@ -13,3 +13,4 @@ torchaudio==2.7.0+cu128
 
 py-experimenter==1.4.2
 codecarbon==2.8.4
+
