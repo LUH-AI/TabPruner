@@ -15,6 +15,8 @@ import torch
 import torch.nn as nn
 import torch.nn.utils.prune as prune
 import openml
+from pathlib import Path
+import json
 
 
 SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
@@ -79,16 +81,32 @@ class PrunerUtils:
         openml_id: int,
         target_override: Optional[str] = None,
     ) -> Tuple[pd.DataFrame, str]:
-        print(f"Lade OpenML-Datensatz {openml_id} ...")
+        cache_dir = (Path(__file__).resolve().parent / "../../openml/data").resolve()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        parquet_path = cache_dir / f"{openml_id}.parquet"
+
+        if parquet_path.exists():
+            df = pd.read_parquet(parquet_path)
+            target_name = target_override or str(df.columns[-1])
+            print(f"[LOCAL] OpenML {openml_id} geladen aus: {parquet_path}")
+            return df, target_name
+
+        print(f"[ONLINE] Lade OpenML-Datensatz {openml_id} ...")
         ds = openml.datasets.get_dataset(openml_id)
         target_name: str = target_override or ds.default_target_attribute
+
         X, y, _, _ = ds.get_data(target=target_name)
         df: pd.DataFrame = pd.concat([X, y.rename(target_name)], axis=1)
+
+        df.to_parquet(parquet_path, index=False)
+
         print(
-            f"Geladen: {ds.name} | Zeilen: {df.shape[0]} | "
-            f"Spalten: {df.shape[1]} | Target: {target_name}"
+            f"[CACHE] Gespeichert: {ds.name} | Zeilen: {df.shape[0]} | "
+            f"Spalten: {df.shape[1]} | Target: {target_name} -> {parquet_path}"
         )
         return df, target_name
+
 
     @staticmethod
     def init_tabpfn(
