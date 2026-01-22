@@ -15,16 +15,16 @@ PY_EXPERIMENTER:
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric: { type: VARCHAR(20), values: ["f1"] }
-        qt_pct: { type: DOUBLE, values: [10.0] }
+        qt_pct: { type: DOUBLE, values: [1.0, 5.0, 10.0] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
         split_pct: { type: VARCHAR, values: ["60,20,20"] }
 
         pipeline_order: { type: VARCHAR(50), values: ["sp,up"] }
 
-        iterations: { type: INT, values: [1] }
-        pruners: { type: VARCHAR(50), values: ["sp,up"] }
+        iterations: { type: INT, values: [100] }
+        pruners: { type: VARCHAR(50), values: ["up", "sp", "sp,up"] }
 
-        iterator: { type: VARCHAR(20), values: ["fixed"] }
+        iterator: { type: VARCHAR(20), values: ["search", "fixed"] }
         prepruner: { type: VARCHAR(20), values: ["tbp"] }
 
         explorer_min_intervals: { type: INT, values: [3] }
