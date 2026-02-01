@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Callable, Dict, Set
+from typing import Callable, Dict
 
 from pruner.base_pruner import BasePruner
 from pruner.structured_interval_pruner import StructuredIntervalPruner
@@ -23,27 +23,10 @@ class PrunerFactoryRegistry:
             "SP": lambda: StructuredIntervalPruner(ctx=self.ctx, qt_abs=self.qt_abs, metric=self.metric, average=self.average),
             "TBP": lambda: TransformerBlockPruner(ctx=self.ctx, qt_abs=self.qt_abs, metric=self.metric, average=self.average),
         }
-        self._issued_ids: Set[int] = set()
 
     def create(self, shortname: str) -> BasePruner:
         key = str(shortname).strip().upper()
         if key not in self.factories:
             raise KeyError(f"Unbekannter Pruner: {shortname}")
 
-        p = self.factories[key]()
-        pid = id(p)
-
-        if pid in self._issued_ids:
-            raise RuntimeError(
-                f"Factory für {key} hat denselben Pruner erneut geliefert. "
-                "Factories müssen immer neue Instanzen erzeugen."
-            )
-
-        if getattr(p, "last_state", None) is not None or getattr(p, "explorer", None) is not None:
-            raise RuntimeError(
-                f"Factory für {key} hat keinen frischen Pruner geliefert "
-                "(last_state/explorer bereits gesetzt)."
-            )
-
-        self._issued_ids.add(pid)
-        return p
+        return self.factories[key]()
