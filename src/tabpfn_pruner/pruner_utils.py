@@ -375,8 +375,9 @@ class PrunerUtils:
     @staticmethod
     def get_current_weights_prunable(backbone: nn.Module) -> int:
         total = 0
-        for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
-            total += int(m.weight.numel())
+        with torch.no_grad():
+            for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
+                total += int((m.weight != 0).sum().item())
         return int(total)
     
     @staticmethod
