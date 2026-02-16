@@ -25,7 +25,7 @@ PY_EXPERIMENTER:
         pruners: { type: VARCHAR(50), values: ["up", "sp", "sp,up"] }
 
         iterator: { type: VARCHAR(20), values: ["search", "fixed"] }
-        prepruner: { type: VARCHAR(20), values: ["tbp"] }
+        prepruner: { type: VARCHAR(20), values: ["tbp", ""] }
 
         explorer_min_intervals: { type: INT, values: [3] }
         explorer_max_depth: { type: INT, values: [2] }
