@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import copy
+import os
+import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple, Optional, Set
+from typing import Any, Dict, List, Tuple, Optional, Set, Callable, TypeVar
 
 import numpy as np
 import pandas as pd
+import psutil
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 
@@ -20,7 +23,7 @@ import json
 
 
 SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
-
+T = TypeVar("T")
 
 @dataclass
 class TabPFNContext:
@@ -50,6 +53,11 @@ class ModelSnapshot:
     t_infer_val: float
     Q_test: Optional[float] = None
     t_infer_test: Optional[float] = None
+    ram_val_before_bytes: Optional[int] = None
+    ram_val_peak_bytes: Optional[int] = None
+
+    vram_alloc_val_before_bytes: Optional[int] = None
+    vram_alloc_val_peak_bytes: Optional[int] = None
     
     def print(self, *, log_label: str, tag: Optional[str] = None) -> None:
         t = tag or "SNAP"
@@ -188,6 +196,84 @@ class PrunerUtils:
             target_used=target_used,
             device=dev,
         )
+    
+    @staticmethod
+    def measure_step_ram_bytes(
+        fn: Callable[[], T],
+        *,
+        sample_interval_s: float = 0.005,
+    ) -> Tuple[T, int, int, int]:
+        proc = psutil.Process(os.getpid())
+        rss_before = int(proc.memory_info().rss)
+        peak = rss_before
+        done = False
+
+        def sampler() -> None:
+            nonlocal peak
+            while not done:
+                rss = int(proc.memory_info().rss)
+                if rss > peak:
+                    peak = rss
+                time.sleep(sample_interval_s)
+
+        th = threading.Thread(target=sampler, daemon=True)
+        th.start()
+        try:
+            out = fn()
+        finally:
+            done = True
+            th.join(timeout=1.0)
+
+        return out, rss_before, int(peak)
+    
+    @staticmethod
+    def measure_peak_rss_bytes(
+        fn: Callable[[], T],
+        *,
+        sample_interval_s: float = 0.005,
+    ) -> Tuple[T, int]:
+        proc = psutil.Process(os.getpid())
+        peak = int(proc.memory_info().rss)
+        done = False
+
+        def sampler() -> None:
+            nonlocal peak
+            while not done:
+                rss = int(proc.memory_info().rss)
+                if rss > peak:
+                    peak = rss
+                time.sleep(sample_interval_s)
+
+        th = threading.Thread(target=sampler, daemon=True)
+        th.start()
+        try:
+            out = fn()
+        finally:
+            done = True
+            th.join(timeout=1.0)
+
+        return out, int(peak)
+
+    @staticmethod
+    def measure_peak_vram_bytes_cuda(
+        fn: Callable[[], T],
+        *,
+        empty_cache: bool = True,
+    ) -> Tuple[T, int, int]:
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA ist nicht verfügbar, kann VRAM nicht messen.")
+
+        torch.cuda.synchronize()
+        if empty_cache:
+            torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+
+        out = fn()
+
+        torch.cuda.synchronize()
+        peak_alloc = int(torch.cuda.max_memory_allocated())
+        peak_res = int(torch.cuda.max_memory_reserved())
+        return out, peak_alloc, peak_res
 
     @staticmethod
     def compute_quality(
@@ -275,16 +361,33 @@ class PrunerUtils:
         backbone: nn.Module,
         also_test: bool = True,
     ) -> tuple["QualityResult", ModelSnapshot]:
+
+        use_cuda = (str(ctx.device).lower() == "cuda") and torch.cuda.is_available()
+
+        def _val_call():
+            return PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="val")
+
+        vram_before: Optional[int] = None
+        if use_cuda:
+            torch.cuda.synchronize()
+            vram_before = int(torch.cuda.memory_allocated())
+            torch.cuda.reset_peak_memory_stats()
+
         t0 = time.perf_counter()
-        q_val: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="val")
+        q_val, ram_before, ram_peak = PrunerUtils.measure_step_ram_bytes(_val_call)
         dt_val = time.perf_counter() - t0
+
+        vram_peak: Optional[int] = None
+        if use_cuda:
+            torch.cuda.synchronize()
+            vram_peak = int(torch.cuda.max_memory_allocated())
 
         q_test_val: Optional[float] = None
         dt_test_val: Optional[float] = None
 
         if also_test:
             t1 = time.perf_counter()
-            q_test: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="test")
+            q_test = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="test")
             dt_test = time.perf_counter() - t1
             q_test_val = float(q_test.metric_value)
             dt_test_val = float(dt_test)
@@ -300,6 +403,10 @@ class PrunerUtils:
             t_infer_val=float(dt_val),
             Q_test=q_test_val,
             t_infer_test=dt_test_val,
+            ram_val_before_bytes=int(ram_before),
+            ram_val_peak_bytes=int(ram_peak),
+            vram_alloc_val_before_bytes=vram_before,
+            vram_alloc_val_peak_bytes=vram_peak,
         )
 
         return q_val, snap

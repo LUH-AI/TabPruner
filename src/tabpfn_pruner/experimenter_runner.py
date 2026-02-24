@@ -57,6 +57,7 @@ def main() -> None:
         exp = PyExperimenter(
             experiment_configuration_file_path=cfg_path,
             log_file=os.path.join(artifacts_dir, "py-experimenter.log"),
+            use_codecarbon=False,
         )
         exp.fill_table_from_config()
         exp.execute(run_experiment)

@@ -1,5 +1,5 @@
 PY_EXPERIMENTER:
-  n_jobs: 1
+  n_jobs: 2
 
   Database:
     provider: sqlite
@@ -22,10 +22,10 @@ PY_EXPERIMENTER:
         pipeline_order: { type: VARCHAR(50), values: ["sp,up"] }
 
         iterations: { type: INT, values: [100] }
-        pruners: { type: VARCHAR(50), values: ["up", "sp", "sp,up"] }
+        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_", "up", "sp", "up,sp"] }
 
-        iterator: { type: VARCHAR(20), values: ["search", "fixed"] }
-        prepruner: { type: VARCHAR(20), values: ["tbp", ""] }
+        iterator: { type: VARCHAR(20), values: ["fixed", "search"] }
+        prepruner: { type: VARCHAR(20), values: ["TBP", ""] }
 
         explorer_min_intervals: { type: INT, values: [3] }
         explorer_max_depth: { type: INT, values: [2] }
@@ -57,5 +57,16 @@ PY_EXPERIMENTER:
           Q_val: DOUBLE
           t_infer_test: DOUBLE
           Q_test: DOUBLE
+
+          memory_bytes_raw: BIGINT
+          memory_bytes_sparsity: BIGINT
+          memory_bytes_raw_zip: BIGINT
+          memory_bytes_sparsity_zip: BIGINT
+
+          ram_val_before_bytes: BIGINT
+          ram_val_peak_bytes: BIGINT
+
+          vram_alloc_val_before_bytes: BIGINT
+          vram_alloc_val_peak_bytes: BIGINT
 
           meta: TEXT

@@ -20,6 +20,7 @@ DEFAULT_PRUNERS: List[str] = ["TBP", "UP", "SP"]
 
 SUPPORTED_ITERATORS: Set[str] = {"search", "fixed", "runner"}
 DEFAULT_ITERATOR: str = "search"
+FIXED_MARKER = "_EXE_FIXED_"
 
 
 @dataclass
@@ -58,6 +59,32 @@ class RunConfig:
     @property
     def has_explicit_pipeline(self) -> bool:
         return self.pipeline_steps is not None
+
+def validate_config_or_raise(cfg: RunConfig) -> None:
+    it = (cfg.iterator or "").strip().lower()
+    pr = [p.strip().upper() for p in (cfg.pruners or []) if str(p).strip()]
+
+    if it == "fixed":
+        if pr != [FIXED_MARKER]:
+            raise ValueError(
+                f"[REMOVE ME] Ungültiges Experiment: iterator=fixed erfordert pruners={FIXED_MARKER}. "
+                f"Bekommen: {pr}"
+            )
+        if not cfg.pipeline_order:
+            raise ValueError(
+                "[REMOVE ME] Ungültiges Experiment: iterator=fixed benötigt pipeline_order (z.B. 'SP,UP')."
+            )
+
+    elif it == "search":
+        if pr == [FIXED_MARKER] or FIXED_MARKER in pr:
+            raise ValueError(
+                f"[REMOVE ME] Ungültiges Experiment: iterator=search darf pruners={FIXED_MARKER} nicht verwenden."
+            )
+        if not pr:
+            raise ValueError("[REMOVE ME] Ungültiges Experiment: iterator=search benötigt pruners (z.B. 'UP', 'SP', 'UP,SP').")
+
+    elif it == "runner":
+        return
 
 
 def parse_pipeline_order(raw: Optional[str]) -> Optional[List[str]]:
@@ -352,6 +379,50 @@ def _build_config_from_runner(runner_path: str) -> RunConfig:
         pipeline_steps=pipeline_steps,
         runner=abs_path,
     )
+    validate_config_or_raise(cfg)
+    return cfg
+
+def build_config_from_parameters(p: Dict[str, Any]) -> RunConfig:
+    pr_raw = p.get("pruners", "tbp,up,sp")
+    if isinstance(pr_raw, list):
+        pruners = _parse_pruners(",".join(map(str, pr_raw)))
+    else:
+        pruners = _parse_pruners(str(pr_raw))
+
+    split_raw = p.get("split_pct", [60, 20, 20])
+    if isinstance(split_raw, list):
+        split_pct = [int(x) for x in split_raw]
+        if len(split_pct) != 3 or sum(split_pct) != 100 or any(x <= 0 for x in split_pct):
+            raise ValueError("split_pct muss 3 positive Prozentwerte enthalten, Summe=100.")
+    else:
+        split_pct = _parse_split_pct(str(split_raw))
+
+    iterations_raw = p.get("iterations", None)
+    iterations = None if iterations_raw in (None, "") else _parse_iterations(str(iterations_raw))
+
+    cfg = RunConfig(
+        openml_id=int(p["openml_id"]),
+        target_col=p.get("target_col", None),
+        metric=_parse_metric(str(p.get("metric", "ac"))),
+        qt_pct=_parse_qt_pct(str(p.get("qt_pct", 10.0))),
+        qt_avg=_parse_qt_avg(str(p.get("qt_avg", "macro"))),
+        split_pct=split_pct,
+        pipeline_order=parse_pipeline_order(p.get("pipeline_order", None)),
+        iterations=iterations,
+        iterator=_parse_iterator(str(p.get("iterator", "search"))),
+        prepruner=_parse_prepruner(p.get("prepruner", None)),
+        explorer_min_intervals=_parse_explorer_min_intervals(str(p.get("explorer_min_intervals", 3))),
+        explorer_max_depth=_parse_explorer_max_depth(str(p.get("explorer_max_depth", 2))),
+        pruners=pruners,
+        up_num_intervals=_parse_pos_int(str(p.get("up_num_intervals", 10)), "up_num_intervals"),
+        up_attempts_per_width=_parse_pos_int(str(p.get("up_attempts_per_width", 5)), "up_attempts_per_width"),
+        sp_num_intervals=_parse_pos_int(str(p.get("sp_num_intervals", 10)), "sp_num_intervals"),
+        sp_attempts_per_width=_parse_pos_int(str(p.get("sp_attempts_per_width", 5)), "sp_attempts_per_width"),
+        runner=None,
+        pipeline_steps=None,
+    )
+
+    validate_config_or_raise(cfg)
     return cfg
 
 
@@ -541,6 +612,7 @@ def parse_args_to_config(argv: Optional[List[str]] = None) -> RunConfig:
         pipeline_steps=None,
         pruners=pruners,
     )
+    validate_config_or_raise(cfg)
     return cfg
 
 

@@ -5,9 +5,10 @@ import json
 
 from py_experimenter.result_processor import ResultProcessor
 
-from cli_config import RunConfig, parse_pipeline_order
+from cli_config import RunConfig, build_config_from_parameters, parse_pipeline_order
 from pruner.transformer_block_pruner import TransformerBlockPruner
 from pruner_pipeline import PrunerPipeline
+from pruner_utils import TabPFNContext
 from run_io import RunIO
 from run_reporter import RunReporter
 from run_orchestrator import RunOrchestrator
@@ -21,67 +22,7 @@ def get_project_root() -> str:
 
 class ExperimentRunner:
     def __init__(self, parameters: Dict[str, Any]):
-        self.cfg: RunConfig = self._build_run_config(parameters)
-
-    def _build_run_config(self, p: Dict[str, Any]) -> RunConfig:
-        pruners = [
-            s.strip().upper()
-            for s in str(p.get("pruners", "tbp,up,sp")).split(",")
-            if s.strip()
-        ]
-
-        iterations_raw = p.get("iterations", None)
-        iterations: Optional[int] = None if iterations_raw is None else int(iterations_raw)
-
-        iterator = str(p.get("iterator", "search")).strip().lower()
-        prepruner_raw = p.get("prepruner", None)
-        prepruner = str(prepruner_raw).strip().upper() if prepruner_raw else None
-
-        explorer_min_intervals = int(p.get("explorer_min_intervals", 3))
-        explorer_max_depth = int(p.get("explorer_max_depth", 2))
-
-        split_raw = p.get("split_pct", [60, 20, 20])
-
-        if isinstance(split_raw, int):
-            raise ValueError(
-                "split_pct wurde als einzelner int übergeben (z.B. 60). "
-            )
-
-        if isinstance(split_raw, str):
-            parts = [x.strip() for x in split_raw.split(",") if x.strip()]
-            split_pct = [int(x) for x in parts]
-        else:
-            split_pct = [int(x) for x in split_raw]
-
-        if len(split_pct) != 3:
-            raise ValueError("split_pct muss GENAU 3 Werte enthalten: [context, pruning_val, final_test].")
-        if any(x <= 0 for x in split_pct):
-            raise ValueError("split_pct: alle Werte müssen > 0 sein.")
-        if sum(split_pct) != 100:
-            raise ValueError("split_pct: Summe muss 100 ergeben.")
-
-        cfg = RunConfig(
-            openml_id=int(p["openml_id"]),
-            target_col=p.get("target_col", None),
-            metric=str(p.get("metric", "ac")),
-            qt_pct=float(p.get("qt_pct", 10.0)),
-            qt_avg=str(p.get("qt_avg", "macro")),
-            split_pct=split_pct,
-            pipeline_order=parse_pipeline_order(p.get("pipeline_order", None)),
-            iterations=iterations,
-            iterator=iterator,
-            prepruner=prepruner,
-            explorer_min_intervals=explorer_min_intervals,
-            explorer_max_depth=explorer_max_depth,
-            pruners=pruners,
-            up_num_intervals=int(p.get("up_num_intervals", 10)),
-            up_attempts_per_width=int(p.get("up_attempts_per_width", 5)),
-            sp_num_intervals=int(p.get("sp_num_intervals", 10)),
-            sp_attempts_per_width=int(p.get("sp_attempts_per_width", 5)),
-            runner=None,
-            pipeline_steps=None,
-        )
-        return cfg
+        self.cfg: RunConfig = build_config_from_parameters(parameters)
 
     def run(self, result_processor: ResultProcessor) -> None:
         project_root = get_project_root()
@@ -107,6 +48,13 @@ class ExperimentRunner:
 
             global_step: int = 0
 
+            cp_name = f"checkpoint{global_step:03d}_BASE_{timestamp}"
+            bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
+                state=pipeline.base_state,
+                run_dir=run_dir,
+                checkpoint_name=cp_name,
+            )
+
             result_processor.process_logs({
                 "pipeline_steps": {
                     "step": global_step,
@@ -121,6 +69,14 @@ class ExperimentRunner:
                     "Q_val": base_snapshot.Q_val,
                     "t_infer_test": base_snapshot.t_infer_test,
                     "Q_test": base_snapshot.Q_test,
+                    "memory_bytes_raw": bytes_raw,
+                    "memory_bytes_sparsity": bytes_sparsity,
+                    "memory_bytes_raw_zip": bytes_raw_zip,
+                    "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                    "ram_val_before_bytes": base_snapshot.ram_val_before_bytes,
+                    "ram_val_peak_bytes": base_snapshot.ram_val_peak_bytes,
+                    "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
+                    "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
                     "meta": "",
                 }
             })
@@ -137,6 +93,13 @@ class ExperimentRunner:
                         if snap is None:
                             continue
 
+                        cp_name = f"checkpoint{global_step:03d}_{pruner.shortname}_block{block.block_idx}_{timestamp}"
+                        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
+                            state=block.state,
+                            run_dir=run_dir,
+                            checkpoint_name=cp_name,
+                        )
+
                         result_processor.process_logs({
                             "pipeline_steps": {
                                 "step": global_step,
@@ -151,6 +114,14 @@ class ExperimentRunner:
                                 "Q_val": snap.Q_val,
                                 "t_infer_test": snap.t_infer_test,
                                 "Q_test": snap.Q_test,
+                                "memory_bytes_raw": bytes_raw,
+                                "memory_bytes_sparsity": bytes_sparsity,
+                                "memory_bytes_raw_zip": bytes_raw_zip,
+                                "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                                "ram_val_before_bytes": base_snapshot.ram_val_before_bytes,
+                                "ram_val_peak_bytes": base_snapshot.ram_val_peak_bytes,
+                                "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
+                                "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
                                 "meta": json.dumps({"block_idx": block.block_idx}),
                             }
                         })
@@ -163,6 +134,13 @@ class ExperimentRunner:
                 step_dict: Dict[str, Any] = step_obj.to_dict() or {}
 
                 snap = pruner.last_snapshot
+
+                cp_name = f"checkpoint{global_step:03d}_{pruner.shortname}_{timestamp}"
+                bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
+                    state=pruner.last_state,
+                    run_dir=run_dir,
+                    checkpoint_name=cp_name,
+                )
 
                 result_processor.process_logs({
                     "pipeline_steps": {
@@ -178,6 +156,14 @@ class ExperimentRunner:
                         "Q_val": snap.Q_val,
                         "t_infer_test": snap.t_infer_test,
                         "Q_test": snap.Q_test,
+                        "memory_bytes_raw": bytes_raw,
+                        "memory_bytes_sparsity": bytes_sparsity,
+                        "memory_bytes_raw_zip": bytes_raw_zip,
+                        "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                        "ram_val_before_bytes": base_snapshot.ram_val_before_bytes,
+                        "ram_val_peak_bytes": base_snapshot.ram_val_peak_bytes,
+                        "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
+                        "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
                         "meta": json.dumps(step_dict),
                     }
                 })
@@ -185,7 +171,6 @@ class ExperimentRunner:
                 global_step += 1
 
             io.save_runner_config_if_needed(self.cfg, pipeline, run_dir, timestamp)
-            io.save_checkpoints(pipeline, run_dir, base_nonzero, base.metric_name)
             io.save_final_model(pipeline, run_dir)
 
         print(f"Log-Datei erstellt: {log_path}")

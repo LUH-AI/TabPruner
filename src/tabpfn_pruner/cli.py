@@ -36,7 +36,16 @@ def main() -> None:
         reporter.summarize_pipeline(pipeline, base)
 
         io.save_runner_config_if_needed(cfg, pipeline, run_dir, timestamp)
-        io.save_checkpoints(pipeline, run_dir, base_nonzero, base.metric_name)
+        for step_idx, pruner in enumerate(pipeline.steps, start=1):
+            state = getattr(pruner, "last_state", None)
+            if state is None:
+                continue
+
+            io.save_checkpoint(
+                state=state,
+                run_dir=run_dir,
+                checkpoint_name=f"checkpoint{step_idx:03d}_{pruner.shortname}_{timestamp}",
+            )
         io.save_final_model(pipeline, run_dir)
 
     print(f"Log-Datei erstellt: {log_path}")

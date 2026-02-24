@@ -7,9 +7,11 @@ from dataclasses import asdict
 from datetime import datetime
 from contextlib import contextmanager
 from typing import Any, Dict, Tuple, Optional
+import zipfile
 
 import sys
 import torch
+import uuid
 
 from cli_config import RunConfig
 from pruner_pipeline import PrunerPipeline
@@ -25,11 +27,19 @@ class RunIO:
         base_dir = os.path.join(self.project_root, "artifacts", "runs")
         os.makedirs(base_dir, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
-        run_dir = os.path.join(base_dir, f"run_{timestamp}")
-        os.makedirs(run_dir, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S-%f")
+        run_id = uuid.uuid4().hex[:8]
 
-        log_path = os.path.join(run_dir, f"tabpfn_prune_log_{timestamp}.txt")
+        run_name = f"run_{timestamp}_{run_id}"
+        run_dir = os.path.join(base_dir, run_name)
+
+        os.makedirs(run_dir, exist_ok=False)
+
+        log_path = os.path.join(
+            run_dir,
+            f"tabpfn_prune_log_{timestamp}_{run_id}.txt"
+        )
+
         return run_dir, log_path, timestamp
 
     @contextmanager
@@ -115,51 +125,42 @@ class RunIO:
         }
 
 
-    def save_checkpoints(
+    def save_checkpoint(
         self,
-        pipeline: PrunerPipeline,
+        *,
+        state: Dict[str, Any],
         run_dir: str,
-        base_nonzero: int,
-        base_metric_name: str,
-    ) -> None:
+        checkpoint_name: str,
+    ) -> Tuple[int, int, int, int]:
         checkpoints_dir = os.path.join(run_dir, "checkpoints")
         os.makedirs(checkpoints_dir, exist_ok=True)
 
-        for i, pruner in enumerate(pipeline.steps, start=1):
+        def _zip_file(src_path: str) -> Tuple[str, int]:
+            zip_path = f"{src_path}.zip"
+            arcname = os.path.basename(src_path)
 
-            snap: ModelSnapshot = pruner.last_snapshot
+            compression = zipfile.ZIP_DEFLATED
+            try:
+                with zipfile.ZipFile(zip_path, mode="w", compression=compression, compresslevel=9) as zf:
+                    zf.write(src_path, arcname=arcname)
+            except (TypeError, RuntimeError):
+                with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                    zf.write(src_path, arcname=arcname)
 
-            nonzero_cp = snap.weights_active_abs
-            Q = snap.Q_test
-            t_infer = snap.t_infer_test
+            return zip_path, int(os.path.getsize(zip_path))
 
-            pct_pruned = 0.0
-            if base_nonzero > 0:
-                pct_pruned = 100.0 * (base_nonzero - nonzero_cp) / base_nonzero
+        raw_path = os.path.join(checkpoints_dir, f"{checkpoint_name}.pt")
+        torch.save(state, raw_path)
+        bytes_raw = int(os.path.getsize(raw_path))
+        _, bytes_raw_zip = _zip_file(raw_path)
 
-            quality_pct = Q * 100.0
+        sparse_path = os.path.join(checkpoints_dir, f"{checkpoint_name}_sparse.pt")
+        sparse_ckpt = self._state_dict_to_sparse_checkpoint(state)
+        torch.save(sparse_ckpt, sparse_path)
+        bytes_sparsity = int(os.path.getsize(sparse_path))
+        _, bytes_sparsity_zip = _zip_file(sparse_path)
 
-            fname = (
-                f"checkpoint{i}_"
-                f"ParameterPruned={pct_pruned:.2f}_"
-                f"Quality={quality_pct:.2f}.pt"
-            )
-            checkpoint_path = os.path.join(checkpoints_dir, fname)
-            torch.save(pruner.last_state, checkpoint_path)
-
-            sparse_fname = fname.replace(".pt", "_sparse.pt")
-            sparse_path = os.path.join(checkpoints_dir, sparse_fname)
-            sparse_ckpt = self._state_dict_to_sparse_checkpoint(pruner.last_state)
-            torch.save(sparse_ckpt, sparse_path)
-
-            print(
-                f"Checkpoint gespeichert: {checkpoint_path} | "
-                f"{base_metric_name.upper()}={Q:.4f} "
-                f"({quality_pct:.2f}%) | "
-                f"t_infer={t_infer:.3f}s | "
-                f"nonzero={nonzero_cp}\n"
-                f"  -> Sparsity-Checkpoint: {sparse_path}"
-            )
+        return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
 
     def save_final_model(self, pipeline: PrunerPipeline, run_dir: str) -> str:
         final_path = os.path.join(run_dir, "pruned_tab_pfn_final.pt")

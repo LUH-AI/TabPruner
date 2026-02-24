@@ -12,5 +12,6 @@ torchvision==0.22.0+cu128
 torchaudio==2.7.0+cu128
 
 py-experimenter==1.4.2
-codecarbon==2.8.4
+codecarbon==3.2.3
 
+psutil==7.1.3

@@ -31,6 +31,7 @@ class TransformerBlockCandidate:
     metric: str = ""
     block_params: int = 0
     snapshot: Optional[ModelSnapshot] = None
+    state: Optional[dict] = None
 
 
 class TransformerBlockPruner(BasePruner):
@@ -158,6 +159,8 @@ class TransformerBlockPruner(BasePruner):
 
             blocks[i] = PassthroughBlock(template=original)
 
+            cand.state = PrunerUtils.snapshot_state_dict(backbone)
+
             try:
                 self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
                 cand.tested = True
@@ -184,6 +187,7 @@ class TransformerBlockPruner(BasePruner):
                 cand.success = False
                 cand.snapshot = None
                 cand.metric = ""
+                cand.state = None
                 print(f"[TBP] ERROR  {i}: {type(e).__name__}: {e} (Rollback)")
 
         state = PrunerUtils.snapshot_state_dict(backbone)
@@ -232,6 +236,7 @@ class TransformerBlockPruner(BasePruner):
                 cand.block_params = 0
                 cand.tested = True
                 cand.success = True
+                cand.state = PrunerUtils.snapshot_state_dict(backbone)
                 self._eval_and_fill_candidate(self.ctx, self.metric, self.average, cand)
 
                 cand_Q_val = float(cand.snapshot.Q_val) if cand.snapshot is not None else float("-inf")
