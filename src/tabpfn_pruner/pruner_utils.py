@@ -177,7 +177,7 @@ class PrunerUtils:
 
         clf: TabPFNClassifier = TabPFNClassifier(
             device=dev,
-            ignore_pretraining_limits=True,
+            ignore_pretraining_limits=False,
         )
         print("Initialisiere TabPFN")
         t_fit: float = time.perf_counter()

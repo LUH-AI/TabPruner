@@ -1,5 +1,5 @@
 PY_EXPERIMENTER:
-  n_jobs: 2
+  n_jobs: 1
 
   Database:
     provider: sqlite
@@ -11,7 +11,7 @@ PY_EXPERIMENTER:
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
 
-        openml_id: { type: INT, values: [1510, 15, 31, 37, 1590, 1461, 1067, 1068, 1053, 1485, 1486, 554, 40996, 182, 32, 28, 151, 1494, 4134, 46] }
+        openml_id: { type: INT, values: [1510, 15, 31, 37, 1464, 1063, 1067, 1068, 3, 40982, 1480, 1489, 50, 182, 23, 28, 1475, 1494, 40983, 46] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric: { type: VARCHAR(20), values: ["f1"] }
