@@ -10,13 +10,25 @@ maintainers = [
   {name = "Merlin Roechert", email = "merlinroechert@gmail.com"}
 ]
 classifiers = [
-    # TODO
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Operating System :: OS Independent",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 license = {text = "MIT"}
 dependencies = [
-  "typer"
+  "typer",
+  "torch",
+  "numpy",
+  "tabpfn",
+  "py_experimenter",
+  "pandas",
+  "psutil",
+  "scikit-learn",
 ]
-requires-python = ">= 3.10"
+requires-python = ">=3.9"
 
 [project.optional-dependencies]
 test = [
