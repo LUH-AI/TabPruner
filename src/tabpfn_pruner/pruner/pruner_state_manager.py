@@ -1,25 +1,29 @@
 from __future__ import annotations
 
-from typing import Dict, Optional, Sequence
+from typing import Dict, List, Optional
 
 from pruner.pruner_state import PrunerIntervalState, PrunerState
 
 
 class PrunerStateManager:
+    """
+    Contains the current pruning state. 
+    In every iterator step a new pruner is used, but has to continue from the previous pruner
+    """
     def __init__(
         self,
         *,
         min_intervals: int = 3,
         max_depth: int = 2,
-        width_schedule: Optional[Sequence[int]] = None,
+        width_schedule: Optional[List[int]] = None,
         attempts_per_width_by_shortname: Optional[dict[str, int]] = None,
     ) -> None:
         self._states: Dict[str, PrunerState] = {}
 
-        self.min_intervals = int(min_intervals)
-        self.max_depth = int(max_depth)
+        self.min_intervals = min_intervals
+        self.max_depth = max_depth
 
-        self.width_schedule = [int(x) for x in (width_schedule or [10, 20, 50])]
+        self.width_schedule = width_schedule
         self.attempts_per_width_by_shortname = {
             str(k).strip().upper(): int(v) for k, v in (attempts_per_width_by_shortname or {}).items()
         }
@@ -43,6 +47,9 @@ class PrunerStateManager:
         return PrunerState(shortname=key)
 
     def get_state(self, shortname: str) -> PrunerState:
+        """
+        Get the pruner state by shortname
+        """
         key = self._key(shortname)
         st = self._states.get(key)
         if st is None:
@@ -51,4 +58,7 @@ class PrunerStateManager:
         return st
 
     def set_state(self, shortname: str, state: PrunerState) -> None:
+        """
+        Set the pruner state by shortname
+        """
         self._states[self._key(shortname)] = state

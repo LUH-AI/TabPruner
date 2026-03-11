@@ -21,6 +21,9 @@ class Interval:
 
 
 class Explorer:
+    """
+    The explorer can be used to applie pruning in an interval depth search
+    """
     def __init__(
         self,
         pruner: "BaseIntervalPruner",
@@ -66,6 +69,7 @@ class Explorer:
         self.had_multi_candidate: bool = False
         self.top_level_success: bool = False
 
+    # Create the intervals
     def _make_intervals(self) -> List[Interval]:
         effective = min(self.num_intervals, self.num_active)
         if effective <= 0:
@@ -86,11 +90,12 @@ class Explorer:
 
         return out
 
+    # Get the weights inside the interval
     def _interval_indices(self, it: Interval) -> torch.Tensor:
-        k_start = int(self.num_active * (it.start_pct / 100.0))
-        k_end = int(self.num_active * (it.end_pct / 100.0))
-        k_start = max(0, min(self.num_active, k_start))
-        k_end = max(0, min(self.num_active, k_end))
+        k_start: int = int(self.num_active * (it.start_pct / 100.0))
+        k_end: int = int(self.num_active * (it.end_pct / 100.0))
+        k_start: int = max(0, min(self.num_active, k_start))
+        k_end: int = max(0, min(self.num_active, k_end))
 
         if k_end <= k_start:
             return torch.zeros(0, dtype=torch.long)
@@ -98,6 +103,9 @@ class Explorer:
         return self.perm[k_start:k_end]
 
     def _inherit_last_from_child(self, child: "Explorer") -> None:
+        """
+        Inherits the last accepted interval and success flags from a child explorer
+        """
         if child.last_accepted_interval is None or child.last_mask is None:
             return
 
@@ -110,12 +118,18 @@ class Explorer:
             self.had_multi_candidate = True
 
     def iter_accepted_intervals(self) -> Iterable["Interval"]:
+        """
+        Iterates over all accepted intervals of this explorer and its children
+        """
         yield from self.accepted_intervals
         for child in self.children:
             yield from child.iter_accepted_intervals()
 
     def search(self) -> None:
-        p: "BaseIntervalPruner" = self.pruner
+        """
+        Searches for acceptable intervals by evaluating candidates and refining
+        unsuccessful ranges recursively.
+        """
 
         self.intervals = self._make_intervals()
         if not self.intervals:
@@ -124,14 +138,14 @@ class Explorer:
         base_items_header = int(self.current_mask.sum().item())
 
         print(
-            f"{p.log_lable} Explorer depth={self.depth} "
+            f"{self.pruner.log_lable} Explorer depth={self.depth} "
             f"range=[{self.start_pct:.3f}%,{self.end_pct:.3f}%] "
             f"intervals={len(self.intervals)} | base_items={base_items_header} | "
             f"remaining_intervals={self.intervals_remaining} | depth_remaining={self.depth_remaining}"
         )
 
-        for it in self.intervals:
-            idx = self._interval_indices(it)
+        for interval in self.intervals:
+            idx = self._interval_indices(interval)
 
             base_items = int(self.current_mask.sum().item())
 
@@ -143,9 +157,9 @@ class Explorer:
             total_items = base_items + new_items
 
             if new_items <= 0:
-                it.Q_val = float("-inf")
-                it.t_val = 0.0
-                it.success = False
+                interval.Q_val = float("-inf")
+                interval.t_val = 0.0
+                interval.success = False
                 continue
 
             if new_items > 1:
@@ -154,26 +168,24 @@ class Explorer:
             candidate_mask = self.current_mask.clone()
             candidate_mask[idx] = True
 
-            p._restore_base_state()
-            p._apply_candidate(p._active_ctx, candidate_mask)
+            self.pruner._restore_base_state()
+            self.pruner._apply_candidate(self.pruner._active_ctx, candidate_mask)
 
-            Qn, dt = PrunerUtils.evaluate_Q(p.ctx, p.metric, p.average)
+            interval.Q_val, interval.t_val = PrunerUtils.evaluate_Q(self.pruner.ctx, self.pruner.metric, self.pruner.average)
 
-            it.Q_val = float(Qn)
-            it.t_val = float(dt)
-            it.success = bool(it.Q_val >= float(p.qt_abs))
+            interval.success = bool(interval.Q_val >= float(self.pruner.qt_abs))
 
             print(
-                f"{p.log_lable} [{it.start_pct:.1f}%,{it.end_pct:.1f}%] "
+                f"{self.pruner.log_lable} [{interval.start_pct:.1f}%,{interval.end_pct:.1f}%] "
                 f"items={total_items} (new={new_items}, base={base_items}) | "
-                f"Q_val={it.Q_val:.4f} | t={it.t_val:.3f}s | success={it.success}"
+                f"Q_val={interval.Q_val:.4f} | t={interval.t_val:.3f}s | success={interval.success}"
             )
 
-            if it.success:
+            if interval.success:
                 self.current_mask = candidate_mask
-                self.accepted_intervals.append(it)
+                self.accepted_intervals.append(interval)
 
-                self.last_accepted_interval = it
+                self.last_accepted_interval = interval
                 self.last_mask = candidate_mask
 
                 if self.depth == 0:
@@ -206,7 +218,7 @@ class Explorer:
             child_intervals = min(10, n_child)
 
             child = Explorer(
-                pruner=p,
+                pruner=self.pruner,
                 start_pct=refine_it.start_pct,
                 end_pct=refine_it.end_pct,
                 num_intervals=child_intervals,

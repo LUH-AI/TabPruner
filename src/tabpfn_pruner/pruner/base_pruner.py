@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from pruner.pruner_state import PrunerState
-from pruner.pruner_step import PrunerStep
 from pruner_utils import ModelSnapshot, TabPFNContext
+from pruner.pruner_step import PrunerStep
 
 
 class BasePruner(ABC):
+    """
+    The base pruner for every pruner
+    Can be used as parent class for other pruner the enable easy handling in iterators 
+    """
     def __init__(
         self,
         name: str,
@@ -24,10 +28,10 @@ class BasePruner(ABC):
         self.shortname = shortname
         self.log_lable = log_label
 
-        self.ctx = ctx
-        self.qt_abs = float(qt_abs)
-        self.metric = str(metric)
-        self.average = str(average)
+        self.ctx: TabPFNContext = ctx
+        self.qt_abs: float = qt_abs
+        self.metric: str = metric
+        self.average: str = average
 
         self._backbone: Any = None
 
@@ -55,6 +59,9 @@ class BasePruner(ABC):
 
     @abstractmethod
     def run(self) -> "BasePruner":
+        """
+        Applie the pruner to the tabpfn
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -62,8 +69,15 @@ class BasePruner(ABC):
         self,
         step: PrunerStep,
     ) -> "BasePruner":
+        """
+        Applie the pruner to the tabpfn from runner json
+        """
         raise NotImplementedError
     
     @abstractmethod
     def get_pruner_step(self, step_index: int) -> PrunerStep:
+        """
+        Return the pruning step. Used for reconstructing
+        """
         raise NotImplementedError
+        

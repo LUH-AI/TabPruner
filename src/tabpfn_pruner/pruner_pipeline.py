@@ -1,17 +1,22 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
-import torch.nn as nn
 
 from iterator.base_iterator import BaseIterator
+from iterator.runner_iterator import RunnerIterator
 from pruner.pruner_step import PrunerStep
-from pruner_utils import PrunerUtils, TabPFNContext
+from pruner_utils import ModelSnapshot, PrunerUtils, TabPFNContext
 from pruner.base_pruner import BasePruner
 
 
 class PrunerPipeline:
-    def __init__(self, iterator: BaseIterator) -> None:
+    """
+    The pruner pipeline
+
+    Run this class over an iterator to prune a TabPFN model
+    """
+    def __init__(self, iterator: BaseIterator, prepruner: Optional[BasePruner] = None) -> None:
         self.iterator: BaseIterator = iterator
 
         self.steps: List[BasePruner] = []
@@ -20,43 +25,29 @@ class PrunerPipeline:
         self.base_state: Optional[dict] = None
         self.final_state: Optional[dict] = None
 
-        self.base_Q_val: Optional[float] = None
-        self.base_t_val: Optional[float] = None
-        self.base_nonzero: Optional[int] = None
+        self.base_snap: Optional[ModelSnapshot] = None
+        self.final_snap: Optional[ModelSnapshot] = None
 
-        self.final_Q_test: Optional[float] = None
-        self.final_t_test: Optional[float] = None
-        self.final_nonzero: Optional[int] = None
-
-        self.iterations: int = 0
         self._last_ctx: Optional[TabPFNContext] = None
-
-    def _backbone(self, ctx: TabPFNContext) -> nn.Module:
-        return PrunerUtils.find_backbone_in_classifier(ctx.clf)
-
-    def _snapshot(self, ctx: TabPFNContext) -> dict:
-        return PrunerUtils.snapshot_state_dict(self._backbone(ctx))
-
-    def _restore(self, ctx: TabPFNContext, state: dict) -> None:
-        self._backbone(ctx).load_state_dict(state)
+        self.prepruner: Optional[BasePruner] = prepruner
 
     def run(self, ctx: TabPFNContext) -> None:
+        """
+        This function starts the pruning process
+        """
         self._last_ctx = ctx
 
-        backbone = self._backbone(ctx)
-
+        backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
         self.base_state = PrunerUtils.snapshot_state_dict(backbone)
-        _, base_snap = PrunerUtils.evaluate_and_snapshot(
-            ctx,
-            backbone=backbone,
-            metric=self.iterator.metric,
-            average=self.iterator.average,
-        )
-        self.base_Q_val = float(base_snap.Q_val)
-        self.base_t_val = float(base_snap.t_infer_val)
-        self.base_nonzero = int(base_snap.weights_abs)
+        self.base_snap = PrunerUtils.evaluate_and_snapshot(ctx, self.iterator.metric, self.iterator.average)
 
-        print(f"[PIPE] BASE: Q={self.base_Q_val:.4f} | t={self.base_t_val:.3f}s | nonzero={self.base_nonzero}")
+        print(f"[PIPE] BASE: Q={self.base_snap.Q_val:.4f} | t={self.base_snap.t_infer_val:.3f}s | weights_abs={self.base_snap.weights_abs}")
+
+        print(self.iterator)
+        if self.prepruner is not None and not isinstance(self.iterator, RunnerIterator):
+            print("Run Prepruner")
+            self.prepruner.run()
+            self.steps.append(self.prepruner)
 
         while True:
             pruner = self.iterator.next(ctx)
@@ -67,46 +58,35 @@ class PrunerPipeline:
                 backbone.load_state_dict(pruner.last_state)
 
             self.steps.append(pruner)
-            self.iterations += 1
 
             if pruner.last_snapshot is not None:
                 snap = pruner.last_snapshot
                 print(
-                    f"[PIPE] STEP {self.iterations}: {pruner.shortname} "
+                    f"[PIPE] STEP {self.iterator.step_index}: {pruner.shortname} "
                     f"Q={float(snap.Q_val):.4f} | t={float(snap.t_infer_val):.3f}s | "
                     f"nonzero={int(snap.weights_abs)}"
                 )
             else:
-                _, snap = PrunerUtils.evaluate_and_snapshot(
-                    ctx,
-                    backbone=backbone,
-                    metric=self.iterator.metric,
-                    average=self.iterator.average,
-                )
+                snap = PrunerUtils.evaluate_and_snapshot(ctx, self.iterator.metric, self.iterator.average)
                 print(
-                    f"[PIPE] STEP {self.iterations}: {pruner.shortname} "
+                    f"[PIPE] STEP {self.iterator.step_index}: {pruner.shortname} "
                     f"(fallback) Q={float(snap.Q_val):.4f} | t={float(snap.t_infer_val):.3f}s | weights_abs={int(snap.weights_abs)}"
                 )
 
         self.final_state = PrunerUtils.snapshot_state_dict(backbone)
-        _, final_snap = PrunerUtils.evaluate_and_snapshot(
-            ctx,
-            backbone=backbone,
-            metric=self.iterator.metric,
-            average=self.iterator.average,
-        )
-        self.final_Q_test = float(final_snap.Q_test)
-        self.final_t_test = float(final_snap.t_infer_test)
-        self.final_weights_abs = int(final_snap.weights_abs)
+        self.final_snap = PrunerUtils.evaluate_and_snapshot(ctx, self.iterator.metric, self.iterator.average)
 
         print(
-            f"[PIPE] FINAL: Q={self.final_Q_test:.4f} | t={self.final_t_test:.3f}s | "
-            f"weights_abs={self.final_weights_abs} | steps={self.iterations}"
+            f"[PIPE] FINAL: Q={self.final_snap.Q_test:.4f} | t={self.final_snap.t_infer_test:.3f}s | "
+            f"weights_abs={self.final_snap.weights_abs} | steps={self.iterator.step_index}"
         )
 
-    def get_runner_steps(self) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
+    def get_runner_steps(self) -> List[PrunerStep]:
+        """
+        Returns a list of all valid pruner steps within the pipeline
+        """
+        out: List[PrunerStep] = []
         for i, p in enumerate(self.steps, start=1):
-            step = p.get_pruner_step(step_index=i)
-            out.append(step.to_dict())
+            step: PrunerStep = p.get_pruner_step(step_index=i)
+            out.append(step)
         return out

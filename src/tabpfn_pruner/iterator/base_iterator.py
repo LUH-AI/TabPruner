@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import Optional
 
-import torch.nn as nn
 
 from pruner.base_pruner import BasePruner
-from pruner.pruner_state import PrunerState
 from pruner.pruner_state_manager import PrunerStateManager
 from pruner.pruner_factory_registry import PrunerFactoryRegistry
 from pruner.pruner_step import PrunerStep
@@ -13,6 +11,10 @@ from pruner_utils import PrunerUtils, TabPFNContext
 
 
 class BaseIterator:
+    """
+    The base iterator can be used as parent iterator for different kind of iterators
+    When used its easier for the pipeline because no special handling is needed
+    """
     def __init__(
         self,
         *,
@@ -33,12 +35,8 @@ class BaseIterator:
         self.done: bool = False
         self.last_step: Optional["PrunerStep"] = None
 
-    def _restore_state(self, ctx: TabPFNContext, state: dict) -> None:
+    def _set_state(self, ctx: TabPFNContext, state: dict) -> None:
         PrunerUtils.find_backbone_in_classifier(ctx.clf).load_state_dict(state)
-
-    def _next_step_index(self) -> int:
-        self.step_index += 1
-        return self.step_index
 
     def next(self, ctx: TabPFNContext) -> Optional["BasePruner"]:
         raise NotImplementedError

@@ -11,6 +11,12 @@ from pruner_utils import PrunerUtils, TabPFNContext
 
 
 class FixedStepsIterator(BaseIterator):
+    """
+    This iterator is repeatedly conducting the same pruner until no further pruning is possible.
+    After that, the next pruner starts in the list.
+    This repeats unti no pruner of the list can prune anymore.
+    This list can cycle
+    """
     def __init__(
         self,
         *,
@@ -20,7 +26,6 @@ class FixedStepsIterator(BaseIterator):
         pruner_state_manager: PrunerStateManager,
         pruner_factory_registry: PrunerFactoryRegistry,
         order: Sequence[str],
-        prepruner: Optional[str] = None,
         cycle: bool = True,
         max_iterations: Optional[int] = None,
     ) -> None:
@@ -29,96 +34,72 @@ class FixedStepsIterator(BaseIterator):
             metric=metric,
             average=average,
             pruner_state_manager=pruner_state_manager,
-            pruner_factory_registry=pruner_factory_registry
+            pruner_factory_registry=pruner_factory_registry,
         )
 
-        self.order = [str(x).strip().upper() for x in order if str(x).strip()]
-        self.prepruner = str(prepruner).strip().upper() if prepruner else None
-        self.cycle = bool(cycle)
+        self.order = order
+        self.cycle = cycle
         self.max_iterations = max_iterations
 
-        self._did_pre = False
-        self._order_idx = 0
-        self._iters_done = 0
-        self._cycle_changed = False
-
-    def _run_candidate(self, pruner: BasePruner) -> None:
-        state = self.pruner_state_manager.get_state(pruner.shortname)
-        pruner.pruner_state = state
-        pruner.run()
-
-    def _finish_cycle_or_restart(self) -> None:
-        if not self.cycle:
-            self.done = True
-            return
-
-        if not self._cycle_changed:
-            self.done = True
-            return
-
         self._order_idx = 0
         self._cycle_changed = False
+
+    def _restart_or_finish_cycle(self) -> bool:
+        if (not self.cycle) or (not self._cycle_changed):
+            self.done = True
+            return False
+        self._order_idx = 0
+        self._cycle_changed = False
+        return True
 
     def next(self, ctx: TabPFNContext) -> Optional[BasePruner]:
-        if self.done:
-            return None
-
-        if (not self._did_pre) and self.prepruner:
-            self._did_pre = True
-            p = self._factory.create(str(self.prepruner).strip().upper())
-
-            self._run_candidate(p)
-
-            idx = self._next_step_index()
-            self.last_step = PrunerStep(step_index=idx, shortname=p.shortname)
-            return p
-
-        if not self.order:
+        """
+        Start the pruning process
+        """
+        if self.done or not self.order:
             self.done = True
             return None
 
-        if self.max_iterations is not None and self._iters_done >= self.max_iterations:
+        if self.max_iterations is not None and self.step_index >= self.max_iterations:
             self.done = True
             return None
 
-        while not self.done:
+        backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
+
+        while True:
             if self._order_idx >= len(self.order):
-                self._finish_cycle_or_restart()
-                if self.done:
+                if not self._restart_or_finish_cycle():
                     return None
 
             short = self.order[self._order_idx]
 
-            base_state = PrunerUtils.snapshot_state_dict(PrunerUtils.find_backbone_in_classifier(ctx.clf))
-            base_nz = int(PrunerUtils.get_current_weights_active_abs(PrunerUtils.find_backbone_in_classifier(ctx.clf)))
+            base_state = PrunerUtils.snapshot_state_dict(backbone)
+            base_nz = PrunerUtils.get_current_weights_active_abs(backbone)
 
-            pruner: BasePruner = self._factory.create(str(short).strip().upper())
-            self._run_candidate(pruner)
+            pruner: BasePruner = self._factory.create(short)
+            pruner.pruner_state = self.pruner_state_manager.get_state(pruner.shortname)
+            pruner.run()
 
             snap = pruner.last_snapshot
-            cand_nz = snap.weights_active_abs
+            if pruner.last_state is None or snap is None:
+                backbone.load_state_dict(base_state)
+                self._order_idx += 1
+                continue
 
-            ok = (
-                pruner.last_state is not None
-                and snap is not None
-                and float(snap.Q_val) >= self.qt_abs
-                and cand_nz < int(base_nz)
-            )
+            cand_nz = int(snap.weights_active_abs)
+            if snap.Q_val < self.qt_abs or cand_nz >= base_nz:
+                backbone.load_state_dict(base_state)
+                self._order_idx += 1
+                continue
 
-            if ok:
-                self._restore_state(ctx, pruner.last_state)
-                self._iters_done += 1
-                self._cycle_changed = True
+            # accept
+            backbone.load_state_dict(pruner.last_state)
+            self._cycle_changed = True
 
-                idx = self._next_step_index()
-                self.last_step = PrunerStep(step_index=idx, shortname=pruner.shortname)
-                return pruner
+            self.step_index += 1
+            self.last_step = PrunerStep(step_index=self.step_index, shortname=pruner.shortname)
 
-            self._restore_state(ctx, base_state)
-            self._order_idx += 1
-
-            if self.max_iterations is not None and self._iters_done >= self.max_iterations:
+            if self.max_iterations is not None and self.step_index >= self.max_iterations:
                 self.done = True
-                return None
 
-        return None
+            return pruner

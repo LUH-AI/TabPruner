@@ -6,11 +6,17 @@ from typing import List
 
 @dataclass
 class PrunerState:
+    """
+    Base class of possible other pruner states
+    """
     shortname: str
 
 
 @dataclass
 class PrunerIntervalState(PrunerState):
+    """
+    Contains the needed information for the current and next interval pruner
+    """
     min_intervals: int = 3
     max_depth: int = 2
     width_schedule: List[int] = field(default_factory=lambda: [10, 20, 50])
@@ -51,6 +57,9 @@ class PrunerIntervalState(PrunerState):
             self._advance_width()
 
     def on_after_pruner_run(self, *, top_level_success: bool | None, log_prefix: str) -> None:
+        """
+        Call after pruner was applied to update the state
+        """
         nint = self.current_num_intervals()
 
         if top_level_success is False:

@@ -2,19 +2,26 @@ from dataclasses import dataclass
 from typing import List, Tuple
 import torch
 import torch.nn as nn
-import torch.nn.utils.prune as prune
 
 from pruner.base_interval_pruner import BaseIntervalPruner
-from pruner_utils import PrunerUtils, TabPFNContext
+from pruner_utils import TabPFNContext
 
 
 @dataclass
 class StructuredActiveCtx:
+    """
+    The active context for structured pruning
+    Provides an overview of the current pruning for fast overview
+    """
     active_structs: List[Tuple[nn.Linear, int]]
 
 
 class StructuredIntervalPruner(BaseIntervalPruner):
     def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
+        """
+        The active context for structured pruning.
+        Provides a compact overview of the current active structures.
+        """
         super().__init__(
             name="StructuredIntervalPruner",
             shortname="SP",
@@ -26,6 +33,9 @@ class StructuredIntervalPruner(BaseIntervalPruner):
         )
 
     def _collect_prunable_linear_modules(self, backbone: nn.Module) -> List[nn.Linear]:
+        """
+        Collects all linear modules that are eligible for structured pruning.
+        """
         modules: List[nn.Linear] = []
         for name, module in backbone.named_modules():
             if not isinstance(module, nn.Linear):
@@ -37,6 +47,9 @@ class StructuredIntervalPruner(BaseIntervalPruner):
         return modules
 
     def _collect_active(self, backbone: nn.Module) -> StructuredActiveCtx:
+        """
+        Collects all currently active structured pruning candidates from the backbone.
+        """
         mods = self._collect_prunable_linear_modules(backbone)
 
         active_structs: List[Tuple[nn.Linear, int]] = []
@@ -54,9 +67,15 @@ class StructuredIntervalPruner(BaseIntervalPruner):
         return StructuredActiveCtx(active_structs=active_structs)
 
     def _num_active(self, active_ctx: StructuredActiveCtx) -> int:
+        """
+        Returns the number of currently active structured pruning candidates.
+        """
         return int(len(active_ctx.active_structs))
 
     def _apply_candidate(self, active_ctx: StructuredActiveCtx, candidate_mask: torch.Tensor) -> int:
+        """
+        Applies the selected structured pruning candidate mask to the model.
+        """
         sel = candidate_mask.nonzero(as_tuple=False).view(-1).to(torch.long)
         if sel.numel() == 0 or not active_ctx.active_structs:
             return 0

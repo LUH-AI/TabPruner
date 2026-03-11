@@ -5,7 +5,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple, Optional, Set, Callable, TypeVar
+from typing import List, Tuple, Optional, Set, Callable, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -16,10 +16,8 @@ from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from tabpfn import TabPFNClassifier
 import torch
 import torch.nn as nn
-import torch.nn.utils.prune as prune
 import openml
 from pathlib import Path
-import json
 
 
 SUPPORTED_METRICS: Set[str] = {"ac", "f1", "auc"}
@@ -27,10 +25,13 @@ T = TypeVar("T")
 
 @dataclass
 class TabPFNContext:
+    """
+    This is the context class for the tabpfn
+    """
     clf: TabPFNClassifier
 
-    X_train: pd.DataFrame
-    y_train: np.ndarray
+    X_context: pd.DataFrame
+    y_context: np.ndarray
 
     X_val: pd.DataFrame
     y_val: np.ndarray
@@ -43,6 +44,10 @@ class TabPFNContext:
 
 @dataclass
 class ModelSnapshot:
+    """
+    This model snapshot is used for statistical use for the database of the gain some
+    reference points
+    """
     weights_abs: int
     weights_prunable: int
     structs_abs: int
@@ -75,6 +80,9 @@ class QualityResult:
     metric_value: float
 
 class PrunerUtils:
+    """
+    This class contains functions to evaluation or measuring
+    """
     @staticmethod
     def _resolve_device(prefer: Optional[str] = None) -> str:
         if prefer in {"cpu", "cuda"}:
@@ -89,6 +97,11 @@ class PrunerUtils:
         openml_id: int,
         target_override: Optional[str] = None,
     ) -> Tuple[pd.DataFrame, str]:
+        """
+        Returns the dataframe of the given openml id
+        First tries offline if cached
+        Second tries to download and then stores is to cache
+        """
         cache_dir = (Path(__file__).resolve().parent / "../../openml/data").resolve()
         cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -124,6 +137,11 @@ class PrunerUtils:
         random_state: int = 42,
         device: Optional[str] = None,
     ) -> TabPFNContext:
+        """
+        Initialize a tabpfn
+        In-context learning phase of tabpfn
+        Splits the into context, val, test
+        """
         t0: float = time.perf_counter()
 
         if split_pct is None:
@@ -159,7 +177,7 @@ class PrunerUtils:
             stratify=y,
         )
 
-        X_train, X_val, y_train, y_val = train_test_split(
+        X_context, X_val, y_context, y_val = train_test_split(
             X_trainval,
             y_trainval,
             test_size=val_size_of_trainval,
@@ -168,7 +186,7 @@ class PrunerUtils:
         )
 
         print(
-            f"Context: {X_train.shape[0]} | "
+            f"Context: {X_context.shape[0]} | "
             f"Pruning-Val: {X_val.shape[0]} | "
             f"Final-Test: {X_test.shape[0]}"
         )
@@ -181,14 +199,14 @@ class PrunerUtils:
         )
         print("Initialisiere TabPFN")
         t_fit: float = time.perf_counter()
-        clf.fit(X_train, y_train)
+        clf.fit(X_context, y_context)
         print(f"Initialisierung abgeschlossen. Dauer: {time.perf_counter() - t_fit:.2f}s")
         print(f"Gesamtzeit init: {time.perf_counter() - t0:.2f}s")
 
         return TabPFNContext(
             clf=clf,
-            X_train=X_train,
-            y_train=y_train,
+            X_context=X_context,
+            y_context=y_context,
             X_val=X_val,
             y_val=y_val,
             X_test=X_test,
@@ -203,6 +221,9 @@ class PrunerUtils:
         *,
         sample_interval_s: float = 0.005,
     ) -> Tuple[T, int, int, int]:
+        """
+        Measures RAM usage before and during the execution of a function.
+        """
         proc = psutil.Process(os.getpid())
         rss_before = int(proc.memory_info().rss)
         peak = rss_before
@@ -232,6 +253,9 @@ class PrunerUtils:
         *,
         sample_interval_s: float = 0.005,
     ) -> Tuple[T, int]:
+        """
+        Measures the peak RAM usage while executing a function.
+        """
         proc = psutil.Process(os.getpid())
         peak = int(proc.memory_info().rss)
         done = False
@@ -260,6 +284,9 @@ class PrunerUtils:
         *,
         empty_cache: bool = True,
     ) -> Tuple[T, int, int]:
+        """
+        Measures the peak CUDA VRAM usage while executing a function.
+        """
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA ist nicht verfügbar, kann VRAM nicht messen.")
 
@@ -280,9 +307,11 @@ class PrunerUtils:
         ctx: TabPFNContext,
         metric: str,
         average: str = "macro",
-        *,
         split: str = "val",  # "val" or "test"
     ) -> QualityResult:
+        """
+        Evaluates the current tabpfn context of the given metric, average and ether on val oder test set
+        """
         m: str = metric.lower()
         if m not in SUPPORTED_METRICS:
             raise ValueError(f"Unbekannte Metrik: {m}. Erlaubt: {sorted(SUPPORTED_METRICS)}")
@@ -347,6 +376,9 @@ class PrunerUtils:
         *,
         split: str = "val",
     ) -> Tuple[float, float]:
+        """
+        Evaluates the current tabpfn context and measures the process time
+        """
         t0 = time.perf_counter()
         q: QualityResult = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split=split)
         dt = time.perf_counter() - t0
@@ -355,12 +387,15 @@ class PrunerUtils:
     @staticmethod
     def evaluate_and_snapshot(
         ctx: "TabPFNContext",
-        *,
         metric: str,
         average: str,
-        backbone: nn.Module,
         also_test: bool = True,
-    ) -> tuple["QualityResult", ModelSnapshot]:
+    ) -> ModelSnapshot:
+        """
+        Evaluates the current tabpfn context and returns a snapshot of the current state and snap
+        """
+
+        backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
 
         use_cuda = (str(ctx.device).lower() == "cuda") and torch.cuda.is_available()
 
@@ -389,31 +424,32 @@ class PrunerUtils:
             t1 = time.perf_counter()
             q_test = PrunerUtils.compute_quality(ctx, metric=metric, average=average, split="test")
             dt_test = time.perf_counter() - t1
-            q_test_val = float(q_test.metric_value)
-            dt_test_val = float(dt_test)
+            q_test_val = q_test.metric_value
+            dt_test_val = dt_test
 
-        snap = ModelSnapshot(
-            weights_abs=int(PrunerUtils.get_current_weights_abs(backbone)),
-            weights_prunable=int(PrunerUtils.get_current_weights_prunable(backbone)),
-            structs_abs=int(PrunerUtils.get_current_structures_abs(backbone)),
-            structs_prunable=int(PrunerUtils.get_current_structures_prunable(backbone)),
-            weights_active_abs=int(PrunerUtils.get_current_weights_active_abs(backbone)),
-            structs_active_abs=int(PrunerUtils.get_current_structures_active_abs(backbone)),
-            Q_val=float(q_val.metric_value),
-            t_infer_val=float(dt_val),
+        return ModelSnapshot(
+            weights_abs=PrunerUtils.get_current_weights_abs(backbone),
+            weights_prunable=PrunerUtils.get_current_weights_prunable(backbone),
+            structs_abs=PrunerUtils.get_current_structures_abs(backbone),
+            structs_prunable=PrunerUtils.get_current_structures_prunable(backbone),
+            weights_active_abs=PrunerUtils.get_current_weights_active_abs(backbone),
+            structs_active_abs=PrunerUtils.get_current_structures_active_abs(backbone),
+            Q_val=q_val.metric_value,
+            t_infer_val=dt_val,
             Q_test=q_test_val,
             t_infer_test=dt_test_val,
-            ram_val_before_bytes=int(ram_before),
-            ram_val_peak_bytes=int(ram_peak),
+            ram_val_before_bytes=ram_before,
+            ram_val_peak_bytes=ram_peak,
             vram_alloc_val_before_bytes=vram_before,
             vram_alloc_val_peak_bytes=vram_peak,
         )
 
-        return q_val, snap
-
 
     @staticmethod
     def find_backbone_in_classifier(clf: TabPFNClassifier) -> nn.Module:
+        """
+        Returns the backbone of the TabPFN
+        """
         m = getattr(clf, "model_", None)
         if isinstance(m, nn.Module):
             return m
@@ -427,10 +463,16 @@ class PrunerUtils:
 
     @staticmethod
     def snapshot_state_dict(module: nn.Module) -> dict:
+        """
+        Creates a deep copy of the current state of the TabPFN
+        """
         return copy.deepcopy(module.state_dict())
     
     @staticmethod
     def _linear_modules(backbone: nn.Module, *, prunable_only: bool) -> list[nn.Linear]:
+        """
+        Collects all linear modules or only the prunable linear modules from the backbone.
+        """
         mods: list[nn.Linear] = []
         for name, m in backbone.named_modules():
             if not isinstance(m, nn.Linear):
@@ -444,6 +486,9 @@ class PrunerUtils:
 
     @staticmethod
     def _count_active_outputs(m: nn.Linear) -> int:
+        """
+        Counts how many output units of a linear layer are still active
+        """
         W = m.weight
         mask = getattr(m, "weight_mask", None)
 
@@ -462,6 +507,9 @@ class PrunerUtils:
 
     @staticmethod
     def get_current_weights_abs(backbone: nn.Module) -> int:
+        """
+        Returns the total number of model parameters in the backbone
+        """
         total = 0
         for p in backbone.parameters():
             if p is None:
@@ -471,6 +519,9 @@ class PrunerUtils:
     
     @staticmethod
     def get_current_weights_active_abs(backbone: nn.Module) -> int:
+        """
+        Returns the number of currently non-zero parameters in the backbone
+        """
         total = 0
         with torch.no_grad():
             for p in backbone.parameters():
@@ -481,6 +532,9 @@ class PrunerUtils:
     
     @staticmethod
     def get_current_weights_prunable(backbone: nn.Module) -> int:
+        """
+        Returns the number of currently non-zero prunable weights in the backbone
+        """
         total = 0
         with torch.no_grad():
             for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
@@ -489,6 +543,9 @@ class PrunerUtils:
     
     @staticmethod
     def get_current_structures_abs(backbone: nn.Module) -> int:
+        """
+        Returns the total number of prunable output structures in the backbone
+        """
         total = 0
         for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
             total += int(m.weight.size(0))
@@ -496,6 +553,9 @@ class PrunerUtils:
     
     @staticmethod
     def get_current_structures_prunable(backbone: nn.Module) -> int:
+        """
+        Returns the number of currently active prunable output structures in the backbone
+        """
         total = 0
         with torch.no_grad():
             for m in PrunerUtils._linear_modules(backbone, prunable_only=True):
@@ -504,6 +564,9 @@ class PrunerUtils:
     
     @staticmethod
     def get_current_structures_active_abs(backbone: nn.Module) -> int:
+        """
+        Returns the number of currently active output structures across all linear modules
+        """
         total = 0
         with torch.no_grad():
             for m in PrunerUtils._linear_modules(backbone, prunable_only=False):
@@ -512,6 +575,9 @@ class PrunerUtils:
 
     @staticmethod
     def collect_prunable_params(backbone: nn.Module) -> List[Tuple[nn.Module, str]]:
+        """
+        Collects all prunable linear weight parameters from the backbone
+        """
         params: List[Tuple[nn.Module, str]] = []
 
         for name, module in backbone.named_modules():
@@ -526,66 +592,3 @@ class PrunerUtils:
                 params.append((module, "weight"))
 
         return params
-
-    @staticmethod
-    def print_prunable_weights(backbone: nn.Module) -> None:
-        params = PrunerUtils.collect_prunable_params(backbone)
-
-        print("=== PRUNABLE WEIGHTS ===")
-        if not params:
-            print("  (keine prunebaren Gewichte gefunden)")
-            print("=== ENDE PRUNABLE WEIGHTS ===")
-            return
-
-        name_by_module = {m: n for n, m in backbone.named_modules()}
-
-        for module, attr_name in params:
-            weight: torch.Tensor = getattr(module, attr_name)
-            bias = getattr(module, "bias", None)
-            mod_name = name_by_module.get(module, "<unbekannt>")
-
-            num_w = int(weight.numel())
-            num_b = int(bias.numel()) if isinstance(bias, torch.Tensor) else 0
-
-            print(
-                f"  {mod_name}: {module.__class__.__name__}.{attr_name}, "
-                f"weight_shape={tuple(weight.shape)}, "
-                f"bias_shape={tuple(bias.shape) if isinstance(bias, torch.Tensor) else None}, "
-                f"weight_params={num_w}, bias_params={num_b}"
-            )
-
-        print("=== ENDE PRUNABLE WEIGHTS ===")
-  
-
-    @staticmethod
-    def compute_val_proba(ctx: TabPFNContext) -> np.ndarray:
-        y_proba: np.ndarray = ctx.clf.predict_proba(ctx.X_val)
-
-        return np.asarray(y_proba, dtype=float)
-    
-    @staticmethod
-    def kl_divergence(
-        p_base: np.ndarray,
-        p_new: np.ndarray,
-        eps: float = 1e-12,
-    ) -> float:
-        if p_base.shape != p_new.shape:
-            raise ValueError(
-                f"KL-Divergenz: unterschiedliche Formen: base={p_base.shape}, new={p_new.shape}"
-            )
-
-        p = np.clip(p_base, eps, 1.0)
-        q = np.clip(p_new, eps, 1.0)
-
-        kl_per_sample = np.sum(p * np.log(p / q), axis=1)
-        return float(np.mean(kl_per_sample))
-
-    @staticmethod
-    def kl_to_base(
-        ctx: TabPFNContext,
-        base_proba: np.ndarray,
-        eps: float = 1e-12,
-    ) -> float:
-        y_proba_new: np.ndarray = PrunerUtils.compute_val_proba(ctx)
-        return PrunerUtils.kl_divergence(base_proba, y_proba_new, eps=eps)
-    

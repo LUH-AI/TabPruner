@@ -3,7 +3,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, List, Optional, Sequence, Tuple
 
-from tabpfn import TabPFNClassifier
 import torch
 
 from pruner.base_pruner import BasePruner
@@ -14,6 +13,9 @@ from pruner_utils import PrunerUtils, TabPFNContext
 
 
 class BaseIntervalPruner(BasePruner, ABC):
+    """
+    The base class for interval pruners
+    """
     def __init__(
         self,
         name: str,
@@ -38,86 +40,55 @@ class BaseIntervalPruner(BasePruner, ABC):
 
         self.run_seed: Optional[int] = None
 
-        self._baseline_weights_active_abs: Optional[int] = None
-        self._baseline_weights_abs: Optional[int] = None
-        self._baseline_weights_prunable: Optional[int] = None
-        self._baseline_structs_prunable: Optional[int] = None
-
         self._base_state: Optional[dict] = None
         self._active_ctx: Any = None
-        self._backbone: Any = None
 
     @abstractmethod
     def _collect_active(self, backbone: Any) -> Any:
+        """
+        Get the current active context
+        """
         raise NotImplementedError
 
     @abstractmethod
     def _num_active(self, active_ctx: Any) -> int:
+        """
+        Get is number of active (non-zero) parameters
+        """
         raise NotImplementedError
 
     @abstractmethod
     def _apply_candidate(self, active_ctx: Any, candidate_mask: torch.Tensor) -> None:
+        """
+        Applie pruning
+        """
         raise NotImplementedError
 
     def _restore_base_state(self) -> None:
+        """
+        Reset to base state measured before the current pruner (Not the global baseline)
+        """
         assert self._backbone is not None and self._base_state is not None
         self._backbone.load_state_dict(self._base_state)
 
-    @property
-    def accepted_intervals(self) -> List[Tuple[float, float]]:
-        if self.explorer is None:
-            return []
-        return [(it.start_pct, it.end_pct) for it in list(self.explorer.iter_accepted_intervals())]
-
-    @property
-    def successful_intervals(self) -> List[Tuple[float, float]]:
-        if self.explorer is None:
-            return []
-        arr = [it for it in self.explorer.intervals if getattr(it, "success", False)]
-        return [(it.start_pct, it.end_pct) for it in arr]
-
-    @property
-    def pending_intervals_sorted(self) -> List[Tuple[float, float, float]]:
-        if self.explorer is None:
-            return []
-        arr = [it for it in self.explorer.intervals if not getattr(it, "success", False)]
-        arr.sort(key=lambda x: x.Q_val, reverse=True)
-        return [(it.start_pct, it.end_pct, it.Q_val) for it in arr]
-
-    @property
-    def last_interval_width_pct(self) -> float:
-        if self.explorer is None or self.explorer.last_accepted_interval is None:
-            return 0.0
-        it = self.explorer.last_accepted_interval
-        return float(it.end_pct - it.start_pct)
-
-    @property
-    def top_level_success(self) -> bool:
-        if self.explorer is None:
-            return False
-        return bool(self.explorer.top_level_success)
-
-    @property
-    def had_multi_candidate(self) -> bool:
-        if self.explorer is None:
-            return False
-        return bool(self.explorer.had_multi_candidate)
-
-    def _format_intervals(self, intervals: List[Tuple[float, float]]) -> List[str]:
-        return [f"[{format(start, '.15g')},{format(end, '.15g')}]" for (start, end) in intervals]
-
-    def get_pruner_step(self, step_index: int) -> PrunerStep:
-        if self.run_seed is None:
-            raise RuntimeError(f"{self.shortname}: run_seed ist None")
+    def get_pruner_step(self, step_index: int) -> IntervalPrunerStep:
+        """
+        Return the current pruner step for reproducability. Used for runner json
+        """
+        self.accepted_intervals: List[Tuple[float, float]] = [(it.start_pct, it.end_pct) for it in list(self.explorer.iter_accepted_intervals())]
         return IntervalPrunerStep(
-            step_index=int(step_index),
-            shortname=str(self.shortname),
-            seed=int(self.run_seed),
-            intervals=self._format_intervals(self.accepted_intervals),
+            shortname=self.shortname,
+            intervals=self.accepted_intervals,
+            seed=self.run_seed,
+            step_index=step_index
         )
+        
 
     @staticmethod
     def _parse_interval_strings(interval_strings: Sequence[str]) -> List[Tuple[float, float]]:
+        """
+        Convert a list of intervals as string to tupel[float,float] that can be handled as intervals
+        """
         parsed: List[Tuple[float, float]] = []
         for s in interval_strings:
             s = s.strip()
@@ -138,6 +109,9 @@ class BaseIntervalPruner(BasePruner, ABC):
 
     @staticmethod
     def _interval_to_slice(num_active: int, start_pct: float, end_pct: float) -> Tuple[int, int]:
+        """
+        Slice an interval into subinterval 
+        """
         k_start = int(num_active * (start_pct / 100.0))
         k_end = int(num_active * (end_pct / 100.0))
         k_start = max(0, min(num_active, k_start))
@@ -145,74 +119,54 @@ class BaseIntervalPruner(BasePruner, ABC):
         return k_start, k_end
 
     def run(self) -> "BaseIntervalPruner":
+        """
+        Run the base interval pruner
+        """
+
         state: PrunerIntervalState = self.pruner_state
-
-        num_intervals = int(state.current_num_intervals())
-        min_intervals = int(state.min_intervals)
-        max_depth = int(state.max_depth)
-
-        seed = int(torch.seed())
-        self.run_seed = seed
-        self.explorer = None
-
-        clf: TabPFNClassifier = self.ctx.clf
-        self._backbone = PrunerUtils.find_backbone_in_classifier(clf)
+        self.run_seed: int = torch.seed()
+        self._backbone = PrunerUtils.find_backbone_in_classifier(self.ctx.clf)
         self._base_state = PrunerUtils.snapshot_state_dict(self._backbone)
-
-        self._baseline_weights_active_abs = int(PrunerUtils.get_current_weights_active_abs(self._backbone))
-        self._baseline_weights_abs = int(PrunerUtils.get_current_weights_abs(self._backbone))
-        self._baseline_weights_prunable = int(PrunerUtils.get_current_weights_prunable(self._backbone))
-        self._baseline_structs_prunable = int(PrunerUtils.get_current_structures_prunable(self._backbone))
-
-        self._restore_base_state()
-
         self._active_ctx = self._collect_active(self._backbone)
-        num_active = int(self._num_active(self._active_ctx))
-
+        num_active: int = self._num_active(self._active_ctx)
         best_last_mask: Optional[torch.Tensor] = None
-        root: Optional["Explorer"] = None
 
+
+        # Are there any active weights or structs?
         if num_active > 0:
-            effective_top = min(int(num_intervals), num_active)
+            effective_top: int = min(state.current_num_intervals(), num_active)
 
-            gen = torch.Generator().manual_seed(seed)
-            perm = torch.randperm(num_active, generator=gen)
+            gen: torch.Generator = torch.Generator().manual_seed(self.run_seed)
+            perm: torch.Tensor = torch.randperm(num_active, generator=gen)
 
-            root = Explorer(
+            self.explorer = Explorer(
                 pruner=self,
                 start_pct=0.0,
                 end_pct=100.0,
                 num_intervals=effective_top,
                 depth=0,
-                depth_remaining=int(max_depth),
-                intervals_remaining=int(min_intervals),
+                depth_remaining=state.max_depth,
+                intervals_remaining=state.min_intervals,
                 perm=perm,
                 num_active=num_active,
                 initial_mask=None,
             )
 
-            root.search()
-            best_last_mask = root.last_mask
+            self.explorer.search()
+            best_last_mask: torch.Tensor = self.explorer.last_mask
 
             state.on_after_pruner_run(
-                top_level_success=root.top_level_success,
-                log_prefix=str(self.shortname),
+                top_level_success=self.explorer.top_level_success,
+                log_prefix=self.shortname,
             )
 
-        self._restore_base_state()
+        # Reset state and then apply best mask
+        self._backbone.load_state_dict(self._base_state)
         if best_last_mask is not None:
             self._apply_candidate(self._active_ctx, best_last_mask)
 
-        self.explorer = root
-
         state_dict = PrunerUtils.snapshot_state_dict(self._backbone)
-        assert self.metric is not None and self.average is not None and self.ctx is not None
-        _, snap = PrunerUtils.evaluate_and_snapshot(
-            self.ctx,
-            backbone=self._backbone,
-            metric=self.metric,
-            average=self.average,
-        )
+        snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
         self._set_last(state=state_dict, snapshot=snap)
 
         self.ctx = None
@@ -229,6 +183,9 @@ class BaseIntervalPruner(BasePruner, ABC):
         self,
         step: PrunerStep,
     ) -> "BaseIntervalPruner":
+        """
+        Run the pruning process from runner
+        """
         if not isinstance(step, IntervalPrunerStep):
             raise TypeError(f"{self.shortname}: falscher Step-Typ: {type(step).__name__}")
 
@@ -238,25 +195,12 @@ class BaseIntervalPruner(BasePruner, ABC):
         self.run_seed = seed
 
         interval_strings = step.intervals
-        num_intervals_hint = step.num_intervals_hint
 
         clf = self.ctx.clf
         self._backbone = PrunerUtils.find_backbone_in_classifier(clf)
         self._base_state = PrunerUtils.snapshot_state_dict(self._backbone)
 
-        nonzero0 = PrunerUtils.get_current_weights_active_abs(self._backbone)
-        total_params = sum(p.numel() for p in self._backbone.parameters())
-        self._baseline_weights_active_abs = int(nonzero0)
-        self._baseline_weights_abs = int(total_params)
-        self._baseline_weights_prunable = int(PrunerUtils.get_current_weights_prunable(self._backbone))
-        self._baseline_structs_prunable = int(PrunerUtils.get_current_structures_prunable(self._backbone))
-
-        _, base_snap = PrunerUtils.evaluate_and_snapshot(
-            self.ctx,
-            backbone=self._backbone,
-            metric=self.metric,
-            average=self.average,
-        )
+        base_snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
         print(
             f"[{self.shortname}-RAND-INT/REPLAY] "
             f"Q0_val={base_snap.Q_val:.4f} | t_val={base_snap.t_infer_val:.3f}s | weights_active_abs={base_snap.weights_active_abs}"
@@ -267,7 +211,7 @@ class BaseIntervalPruner(BasePruner, ABC):
 
         if num_active <= 0:
             print(f"[{self.shortname}-RAND-INT/REPLAY] Keine aktiven Einheiten im Ausgangszustand.")
-            self._restore_base_state()
+            self._backbone.load_state_dict(self._base_state)
             self._set_last(state=self._base_state, snapshot=base_snap)
             self.explorer = None
 
@@ -282,7 +226,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         parsed = self._parse_interval_strings(interval_strings)
         if not parsed:
             print(f"[{self.shortname}-RAND-INT/REPLAY] Keine gültigen Intervalle angegeben.")
-            self._restore_base_state()
+            self._backbone.load_state_dict(self._base_state)
             self._set_last(state=self._base_state, snapshot=base_snap)
             self.explorer = None
 
@@ -318,7 +262,7 @@ class BaseIntervalPruner(BasePruner, ABC):
 
         if accepted_mask.sum().item() == 0:
             print(f"[{self.shortname}-RAND-INT/REPLAY] Intervalle ergeben keine Auswahl (empty-selection).")
-            self._restore_base_state()
+            self._backbone.load_state_dict(self._base_state)
             self._set_last(state=self._base_state, snapshot=base_snap)
 
             self._build_replay_explorer(
@@ -326,7 +270,6 @@ class BaseIntervalPruner(BasePruner, ABC):
                 num_active=num_active,
                 used_intervals=used_intervals,
                 accepted_mask=accepted_mask,
-                num_intervals_hint=num_intervals_hint,
             )
 
             self.ctx = None
@@ -342,24 +285,18 @@ class BaseIntervalPruner(BasePruner, ABC):
             for (s_pct, e_pct, cnt) in used_intervals:
                 print(f"[{self.shortname}-RAND-INT/REPLAY]   [{s_pct:.1f}%,{e_pct:.1f}%] -> {cnt}")
 
-        self._restore_base_state()
+        self._backbone.load_state_dict(self._base_state)
         self._apply_candidate(self._active_ctx, accepted_mask)
 
         state_dict = PrunerUtils.snapshot_state_dict(self._backbone)
-        _, snap = PrunerUtils.evaluate_and_snapshot(
-            self.ctx,
-            backbone=self._backbone,
-            metric=self.metric,
-            average=self.average,
-        )
+        snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
         self._set_last(state=state_dict, snapshot=snap)
 
         self._build_replay_explorer(
             perm=perm,
             num_active=num_active,
             used_intervals=used_intervals,
-            accepted_mask=accepted_mask,
-            num_intervals_hint=num_intervals_hint,
+            accepted_mask=accepted_mask
         )
 
         self.ctx = None
@@ -378,13 +315,12 @@ class BaseIntervalPruner(BasePruner, ABC):
         num_active: int,
         used_intervals: List[Tuple[float, float, int]],
         accepted_mask: torch.Tensor,
-        num_intervals_hint: Optional[int],
     ) -> None:
         root = Explorer(
             pruner=self,
             start_pct=0.0,
             end_pct=100.0,
-            num_intervals=int(num_intervals_hint) if num_intervals_hint else max(1, len(used_intervals)),
+            num_intervals=len(used_intervals),
             depth=0,
             depth_remaining=0,
             intervals_remaining=0,

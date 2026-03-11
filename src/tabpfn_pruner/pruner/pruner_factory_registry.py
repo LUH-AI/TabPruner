@@ -12,6 +12,9 @@ FactoryFn = Callable[[], BasePruner]
 
 
 class PrunerFactoryRegistry:
+    """
+    Factory to create new pruners
+    """
     def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
         self.ctx = ctx
         self.qt_abs = float(qt_abs)

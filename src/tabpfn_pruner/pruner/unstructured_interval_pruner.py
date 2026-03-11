@@ -2,7 +2,6 @@ from dataclasses import dataclass
 from typing import List, Tuple
 import torch
 import torch.nn as nn
-import torch.nn.utils.prune as prune
 
 from pruner.base_interval_pruner import BaseIntervalPruner
 from pruner_utils import PrunerUtils, TabPFNContext
@@ -10,12 +9,19 @@ from pruner_utils import PrunerUtils, TabPFNContext
 
 @dataclass
 class UnstructuredActiveCtx:
+    """
+    The active context for unstructured pruning
+    Provides an overview of the current pruning for fast overview
+    """
     params_to_prune: List[Tuple[nn.Module, str]]
     numels_per_param: List[int]
     active_indices: torch.Tensor
 
 
 class UnstructuredIntervalPruner(BaseIntervalPruner):
+    """
+    The unstructured interval pruner prunes certains interval of individual weigths
+    """
     def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
         super().__init__(
             name="UnstructuredIntervalPruner",
@@ -28,6 +34,9 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
         )
 
     def _build_active_global_indices_for_prunable_params(self, params_to_prune: List[Tuple[nn.Module, str]]) -> Tuple[torch.Tensor, List[int]]:
+        """
+        Builds the global indices of all currently active prunable weights.
+        """
         total_elems = 0
         numels_per_param: List[int] = []
         for module, name in params_to_prune:
@@ -52,14 +61,23 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
 
 
     def _collect_active(self, backbone: nn.Module) -> UnstructuredActiveCtx:
+        """
+        Collects the current active context for unstructured pruning.
+        """
         params_to_prune = PrunerUtils.collect_prunable_params(backbone)
         active_indices, numels_per_param = self._build_active_global_indices_for_prunable_params(params_to_prune)
         return UnstructuredActiveCtx(params_to_prune, numels_per_param, active_indices)
 
     def _num_active(self, active_ctx: UnstructuredActiveCtx) -> int:
+        """
+        Returns the number of currently active unstructured pruning candidates.
+        """
         return int(active_ctx.active_indices.numel())
 
     def _apply_candidate(self, active_ctx: UnstructuredActiveCtx, candidate_mask: torch.Tensor) -> int:
+        """
+        Applies the selected unstructured pruning candidate mask to the model.
+        """
         if candidate_mask.numel() == 0:
             return 0
 

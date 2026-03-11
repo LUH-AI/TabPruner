@@ -1,52 +1,77 @@
 from __future__ import annotations
-
+import io
 import os
 import json
 import shutil
-from dataclasses import asdict
 from datetime import datetime
 from contextlib import contextmanager
-from typing import Any, Dict, Tuple, Optional
-import zipfile
+from typing import Any, Dict, Tuple
 
+import zipfile
 import sys
 import torch
 import uuid
 
-from cli_config import RunConfig
+from run_config import RunConfig
 from pruner_pipeline import PrunerPipeline
-from pruner_utils import ModelSnapshot, PrunerUtils
-from cli_utils import Tee
+
+class Tee(io.TextIOBase):
+    """
+    This class controls the io streams
+    """
+    def __init__(self, *streams: io.TextIOBase) -> None:
+        self.streams = streams
+
+    def write(self, data: str) -> int:
+        for s in self.streams:
+            s.write(data)
+        for s in self.streams:
+            s.flush()
+        return len(data)
+
+    def flush(self) -> None:
+        for s in self.streams:
+            s.flush()
 
 
 class RunIO:
-    def __init__(self, project_root: str) -> None:
-        self.project_root = project_root
+    """
+    This class manages the io
+    """
+    def __init__(self) -> None:
+        self.run_dir: str
+        self.log_path: str
+        self.timestamp: str
+        self.project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-    def create_run_dir(self) -> Tuple[str, str, str]:
+    def create_run_dir(self) -> None:
+        """
+        Create the standard dirs
+        """
         base_dir = os.path.join(self.project_root, "artifacts", "runs")
         os.makedirs(base_dir, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S-%f")
+        self.timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S-%f")
         run_id = uuid.uuid4().hex[:8]
 
-        run_name = f"run_{timestamp}_{run_id}"
-        run_dir = os.path.join(base_dir, run_name)
+        run_name = f"run_{self.timestamp}_{run_id}"
+        self.run_dir = os.path.join(base_dir, run_name)
 
-        os.makedirs(run_dir, exist_ok=False)
+        os.makedirs(self.run_dir, exist_ok=False)
 
-        log_path = os.path.join(
-            run_dir,
-            f"tabpfn_prune_log_{timestamp}_{run_id}.txt"
+        self.log_path = os.path.join(
+            self.run_dir,
+            f"tabpfn_prune_log_{self.timestamp}_{run_id}.txt"
         )
 
-        return run_dir, log_path, timestamp
-
     @contextmanager
-    def logging_to_file(self, log_path: str):
+    def logging_to_file(self):
+        """
+        The logging manager writes in file and console if allowed
+        """
         original_stdout = sys.stdout
         original_stderr = sys.stderr
-        log_file = open(log_path, "w", encoding="utf-8")
+        log_file = open(self.log_path, "w", encoding="utf-8")
 
         sys.stdout = Tee(original_stdout, log_file)
         sys.stderr = Tee(original_stderr, log_file)
@@ -62,9 +87,10 @@ class RunIO:
         self,
         cfg: RunConfig,
         pipeline,
-        run_dir: str,
-        timestamp: str,
     ) -> None:
+        """
+        Saves the runner josn to the location setted in instance
+        """
         if cfg.runner is not None:
             src = cfg.runner
             if not os.path.isfile(src):
@@ -72,7 +98,7 @@ class RunIO:
                 return
 
             dst_name = os.path.basename(src)
-            dst_path = os.path.join(run_dir, dst_name)
+            dst_path = os.path.join(self.run_dir, dst_name)
 
             try:
                 shutil.copy2(src, dst_path)
@@ -81,58 +107,26 @@ class RunIO:
                 print(f"Warnung: Konnte Runner-JSON '{src}' nicht nach '{dst_path}' kopieren: {e}")
             return
 
-        runner_info = self.build_runner_json(cfg, pipeline)
-        runner_filename = f"runner_config_{timestamp}.json"
-        runner_path = os.path.join(run_dir, runner_filename)
+        runner_info = cfg.to_runner_json(pipeline=pipeline)
+        runner_filename = f"runner_config_{self.timestamp}.json"
+        runner_path = os.path.join(self.run_dir, runner_filename)
 
         with open(runner_path, "w", encoding="utf-8") as f:
             json.dump(runner_info, f, indent=2)
 
         print(f"Runner-JSON gespeichert: {runner_path}")
 
-    def build_runner_json(self, cfg: RunConfig, pipeline: PrunerPipeline) -> dict:
-        effective_iterations = len(getattr(pipeline, "steps", []) or [])
-
-        parameters = {
-            "openml_id": cfg.openml_id,
-            "target_col": cfg.target_col,
-            "metric": cfg.metric,
-            "qt_pct": cfg.qt_pct,
-            "qt_avg": cfg.qt_avg,
-            "split_pct": cfg.split_pct,
-            "pipeline_order": cfg.pipeline_order,
-
-            "iterations": effective_iterations,
-
-            "pruners": cfg.pruners,
-            "iterator": cfg.iterator,
-            "prepruner": cfg.prepruner,
-            "explorer_min_intervals": cfg.explorer_min_intervals,
-            "explorer_max_depth": cfg.explorer_max_depth,
-
-            "up_num_intervals": cfg.up_num_intervals,
-            "up_attempts_per_width": cfg.up_attempts_per_width,
-
-            "sp_num_intervals": cfg.sp_num_intervals,
-            "sp_attempts_per_width": cfg.sp_attempts_per_width,
-        }
-
-        pipeline_steps = pipeline.get_runner_steps()
-
-        return {
-            "parameters": parameters,
-            "pipeline_steps": pipeline_steps,
-        }
-
-
     def save_checkpoint(
         self,
         *,
         state: Dict[str, Any],
-        run_dir: str,
         checkpoint_name: str,
     ) -> Tuple[int, int, int, int]:
-        checkpoints_dir = os.path.join(run_dir, "checkpoints")
+        """
+        Saves the given state with the given name
+        Location is setted in instance
+        """
+        checkpoints_dir = os.path.join(self.run_dir, "checkpoints")
         os.makedirs(checkpoints_dir, exist_ok=True)
 
         def _zip_file(src_path: str) -> Tuple[str, int]:
@@ -162,14 +156,23 @@ class RunIO:
 
         return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
 
-    def save_final_model(self, pipeline: PrunerPipeline, run_dir: str) -> str:
-        final_path = os.path.join(run_dir, "pruned_tab_pfn_final.pt")
+    def save_final_model(self, pipeline: PrunerPipeline) -> str:
+        """
+        Saves the given final state
+        Location is setted in instance
+        """
+        final_path = os.path.join(self.run_dir, "pruned_tab_pfn_final.pt")
         torch.save(pipeline.final_state, final_path)
         print(f"Final gespeichert: {final_path}")
         return final_path
 
     
     def _state_dict_to_sparse_checkpoint(self, sd: Dict[str, Any], *, sparsify_if_nz_frac_leq: float = 0.30) -> Dict[str, Any]:
+        """
+        Saves the given state with the given name in sparity mode if possible
+        Sparsity would only work, if number of non-zero weigths is < sparsify_if_nz_frac_leq percent
+        Location is setted in instance
+        """
         out: Dict[str, Any] = {
             "__format__": "sparse_state_dict_v2",
             "__torch_version__": torch.__version__,
@@ -230,40 +233,72 @@ class RunIO:
         return out
     
 
-    @staticmethod
-    def dense_state_dict_from_sparse(sparse_ckpt: Dict[str, Any]) -> Dict[str, torch.Tensor]:
+    def dense_state_dict_from_sparse(
+            self,
+        sparse_ckpt: Dict[str, Any],
+        *,
+        device: torch.device | str | None = None,
+    ) -> Dict[str, Any]:
+        """
+        Restores a state that was saved in sparsity mode
+        """
         fmt = sparse_ckpt.get("__format__", "")
         if fmt not in ("sparse_state_dict_v1", "sparse_state_dict_v2"):
             raise ValueError("Unbekanntes Sparse-Checkpoint-Format.")
 
         tensors_in = sparse_ckpt.get("tensors", {})
-        dense: Dict[str, torch.Tensor] = {}
+        dense: Dict[str, Any] = {}
 
         for k, info in tensors_in.items():
             if info.get("non_tensor", False):
+                dense[k] = info.get("value", None)
                 continue
 
             shape = tuple(info.get("shape", ()))
             dtype_str = info.get("dtype", "torch.float32")
-            dtype = getattr(torch, dtype_str.split(".")[-1]) if dtype_str.startswith("torch.") else torch.float32
+
+            if not isinstance(dtype_str, str) or not dtype_str.startswith("torch."):
+                raise ValueError(f"{k}: Unerwarteter dtype-String: {dtype_str}")
+            dtype_name = dtype_str.split(".", 1)[1]
+            if not hasattr(torch, dtype_name):
+                raise ValueError(f"{k}: Unbekannter torch dtype: {dtype_str}")
+            dtype = getattr(torch, dtype_name)
 
             if info.get("is_empty", False):
-                dense[k] = torch.empty(shape, dtype=dtype)
+                t = torch.empty(shape, dtype=dtype, device=device)
+                dense[k] = t
                 continue
 
             if info.get("all_zero", False):
-                dense[k] = torch.zeros(shape, dtype=dtype)
+                t = torch.zeros(shape, dtype=dtype, device=device)
+                dense[k] = t
                 continue
 
             if info.get("dense", False):
-                dense[k] = info["values"].to(dtype)
+                t = info["values"].to(dtype=dtype, device=device)
+                dense[k] = t
                 continue
 
             idx = info["indices"].to(torch.long)
-            vals = info["values"].to(dtype)
+            vals = info["values"].to(dtype=dtype)
 
-            flat = torch.zeros(int(torch.prod(torch.tensor(shape))), dtype=dtype)
+            n = 1
+            for s in shape:
+                n *= int(s)
+
+            if idx.numel() != vals.numel():
+                raise ValueError(f"{k}: indices/values length mismatch ({idx.numel()} vs {vals.numel()})")
+            if idx.numel() > 0:
+                if int(idx.min()) < 0 or int(idx.max()) >= n:
+                    raise ValueError(f"{k}: index out of bounds (n={n}, min={int(idx.min())}, max={int(idx.max())})")
+
+            flat = torch.zeros(n, dtype=dtype)
             flat[idx] = vals
-            dense[k] = flat.view(shape)
+            t = flat.view(shape)
+
+            if device is not None:
+                t = t.to(device)
+
+            dense[k] = t
 
         return dense

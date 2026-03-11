@@ -40,7 +40,7 @@ def _create_temp_config_with_run_id(project_root: str) -> str:
 
 
 def run_experiment(parameters, result_processor, custom_config):
-    ExperimentRunner(parameters).run(result_processor)
+    ExperimentRunner(parameters, result_processor).run()
 
 
 def main() -> None:

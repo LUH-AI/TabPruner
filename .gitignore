@@ -210,5 +210,6 @@ log/
 *.pt
 *.csv
 artifacts/
+analysis/notebooks/plots/
 *.ipynb_checkpoints
 *.db
