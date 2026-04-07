@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
+from constants import PrunerName
 from pruner.pruner_state import PrunerIntervalState, PrunerState
 
 
@@ -35,7 +36,7 @@ class PrunerStateManager:
     def get_init_state(self, shortname: str) -> PrunerState:
         key = self._key(shortname)
 
-        if key in ("UP", "SP"):
+        if key in (PrunerName.UP_INT, PrunerName.SP_INT):
             return PrunerIntervalState(
                 shortname=key,
                 min_intervals=self.min_intervals,
@@ -44,7 +45,7 @@ class PrunerStateManager:
                 attempts_per_width=int(self.attempts_per_width_by_shortname.get(key, 5)),
             )
 
-        return PrunerState(shortname=key)
+        raise ValueError(f"No state defined for {key}")
 
     def get_state(self, shortname: str) -> PrunerState:
         """

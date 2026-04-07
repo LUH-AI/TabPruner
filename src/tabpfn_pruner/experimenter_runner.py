@@ -1,72 +1,310 @@
 from __future__ import annotations
 
-import os
-os.environ["CODECARBON_LOG_LEVEL"] = "CRITICAL"
+import json
+from dataclasses import asdict
+from typing import Any, Dict, Optional
 
-import uuid
-import tempfile
-from datetime import datetime
+from py_experimenter.result_processor import ResultProcessor
 
-from py_experimenter.experimenter import PyExperimenter
-from experimenter import ExperimentRunner
+from app_config import AppConfig
+from config_resolver import ConfigResolver
+from constants import FIXED_MARKER, IteratorType, RunMode
+from context.base_context import ModelSnapshot
+from dataset import Dataset
+from openml_task_builder import OpenMLTaskBuilder
+from pruner.base_pruner import BasePruner
+from pruner.pruner_step import PrunerStep
+from pruner.transformer_block_pruner import TransformerBlockPruner
+from pruner_pipeline import PrunerPipeline
+from run_config import RunConfig
+from run_executer import RunExecuter
+from run_io import RunIO
 
 
-def get_project_root() -> str:
-    return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+class ExperimenterRunner:
+    def __init__(
+        self,
+        app_cfg: AppConfig,
+        result_processor: ResultProcessor,
+    ) -> None:
+        self.app_cfg = app_cfg
+        self.result_processor = result_processor
+        self.run_executer: Optional[RunExecuter] = None
+        self.cfg: Optional[RunConfig] = None
 
+    def run(self, parameters: Dict[str, Any]) -> None:
+        self.cfg = self._build_run_config(parameters)
 
-def _create_temp_config_with_run_id(project_root: str) -> str:
-    src_cfg = os.path.join(project_root, "config", "tabpfn_pruning.yml")
-    run_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:8]}"
+        if self._should_skip_run():
+            self._save_skipped_results()
+            return
 
-    with open(src_cfg, "r", encoding="utf-8") as f:
-        content = f.read()
+        self.run_executer = RunExecuter()
+        self.run_executer.run(self.cfg)
 
-    if "__AUTO__" not in content:
-        raise RuntimeError(
-            "In der YAML fehlt der Platzhalter '__AUTO__' für run_id. "
-            "Bitte in keyfields hinzufügen: run_id: { type: VARCHAR(64), values: ['__AUTO__'] }"
+        self._save_checkpoints_in_db()
+        self._save_run_results()
+
+    def _build_run_config(self, parameters: Dict[str, Any]) -> RunConfig:
+        if self.app_cfg.start.mode == RunMode.RUNNER:
+            runner_path = str(parameters.get("runner_path")).strip()
+            return ConfigResolver().resolve_runner_from_path(runner_path)
+
+        return ConfigResolver().resolve(self.app_cfg)
+
+    def _should_skip_run(self) -> bool:
+        if self.cfg is None:
+            raise ValueError("cfg ist nicht gesetzt.")
+
+        if self.cfg.mode == RunMode.TABARENA:
+            if self.cfg.openml_dataset_id is not None:
+                meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)
+                num_samples = int(meta["num_samples"])
+
+                if num_samples > 2500 and self.cfg.seed >= 3:
+                    print(
+                        f"[SKIP] dataset_id={self.cfg.openml_dataset_id} | "
+                        f"num_samples={num_samples} | seed={self.cfg.seed}"
+                    )
+                    return True
+
+        if self.cfg.iterator == IteratorType.FIXED:
+            if self.cfg.pruners != [FIXED_MARKER]:
+                print(
+                    f"[SKIP] iterator='fixed' erfordert pruners=[{FIXED_MARKER!r}], "
+                    f"bekommen: {self.cfg.pruners}"
+                )
+                return True
+
+        elif self.cfg.iterator == IteratorType.SEARCH:
+            if FIXED_MARKER in self.cfg.pruners:
+                print(
+                    f"[SKIP] iterator='search' darf {FIXED_MARKER!r} "
+                    f"nicht in pruners enthalten."
+                )
+                return True
+
+        return False
+
+    def _save_skipped_results(self) -> None:
+        if self.cfg is None:
+            raise ValueError("cfg ist nicht gesetzt.")
+
+        if self.cfg.openml_dataset_id is None:
+            raise ValueError("Für skipped results fehlt openml_dataset_id.")
+
+        meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)
+
+        task_type = None
+        if self.cfg.openml_task_id is not None:
+            task = OpenMLTaskBuilder().build_task(self.cfg.openml_task_id)
+            task_type = task.dataset_type
+
+        self.result_processor.process_results({
+            "final_mode": self.cfg.mode,
+            "final_tabarena_suite_id": self.cfg.tabarena_suite_id,
+            "final_target_col": self.cfg.target_col,
+            "final_metric_cl": self.cfg.metric_cl,
+            "final_metric_reg": self.cfg.metric_reg,
+            "final_task_type": task_type,
+            "final_openml_dataset_id": self.cfg.openml_dataset_id,
+            "final_openml_dataset_name": meta["dataset_name"],
+            "final_Q_test": None,
+            "final_infer_time_test_s": None,
+            "final_iterations_done": 0,
+            "final_skipped": 1,
+        })
+
+    def _save_run_results(self) -> None:
+        if self.cfg is None or self.run_executer is None:
+            raise ValueError("Run wurde noch nicht ausgeführt.")
+
+        final_snap = self.run_executer.pipeline.final_snap
+        iterations_done = len(self.run_executer.pipeline.steps)
+
+        self.result_processor.process_results({
+            "final_mode": self.cfg.mode,
+            "final_tabarena_suite_id": self.cfg.tabarena_suite_id,
+            "final_target_col": self.cfg.target_col,
+            "final_metric_cl": self.cfg.metric_cl,
+            "final_metric_reg": self.cfg.metric_reg,
+            "final_task_type": self.run_executer.ctx.dataset.dataset_type,
+            "final_openml_dataset_id": self.run_executer.ctx.dataset.dataset_id,
+            "final_openml_dataset_name": self.run_executer.ctx.dataset.dataset_name,
+            "final_Q_test": final_snap.Q_test,
+            "final_infer_time_test_s": final_snap.t_infer_test,
+            "final_iterations_done": iterations_done,
+            "final_skipped": 0,
+        })
+
+    def _save_checkpoints_in_db(self) -> None:
+        if self.cfg is None or self.run_executer is None:
+            raise ValueError("Run wurde noch nicht ausgeführt.")
+
+        pipeline = self.run_executer.pipeline
+        io = self.run_executer.io
+
+        global_step = 0
+        global_step = self._save_baseline_checkpoint_in_db(
+            io=io,
+            pipeline=pipeline,
+            global_step=global_step,
         )
 
-    content = content.replace("__AUTO__", run_id)
+        for pruner in pipeline.steps:
+            if isinstance(pruner, TransformerBlockPruner):
+                global_step = self._save_tbp_checkpoints_in_db(
+                    io=io,
+                    pruner=pruner,
+                    global_step=global_step,
+                )
+                continue
 
-    fd, dst_cfg = tempfile.mkstemp(prefix=f"tabpfn_pruning_{run_id}_", suffix=".yml")
-    os.close(fd)
+            global_step = self._save_pruner_checkpoint_in_db(
+                io=io,
+                pruner=pruner,
+                global_step=global_step,
+            )
 
-    with open(dst_cfg, "w", encoding="utf-8") as f:
-        f.write(content)
+    def _save_baseline_checkpoint_in_db(
+        self,
+        io: RunIO,
+        pipeline: PrunerPipeline,
+        global_step: int,
+    ) -> int:
+        if self.cfg is None:
+            raise ValueError("cfg ist nicht gesetzt.")
 
-    return dst_cfg
-
-
-def run_experiment(parameters, result_processor, custom_config):
-    ExperimentRunner(parameters, result_processor).run()
-
-
-def main() -> None:
-    project_root = get_project_root()
-    os.chdir(project_root)
-
-    artifacts_dir = os.path.join(project_root, "artifacts")
-    os.makedirs(os.path.join(artifacts_dir, "db"), exist_ok=True)
-    os.makedirs(os.path.join(artifacts_dir, "runs"), exist_ok=True)
-
-    cfg_path = _create_temp_config_with_run_id(project_root)
-
-    try:
-        exp = PyExperimenter(
-            experiment_configuration_file_path=cfg_path,
-            log_file=os.path.join(artifacts_dir, "py-experimenter.log"),
-            use_codecarbon=False,
+        base_snapshot: ModelSnapshot = pipeline.base_snap
+        cp_name = f"checkpoint{global_step:03d}_BASE_{io.timestamp}"
+        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
+            state=pipeline.base_state,
+            checkpoint_name=cp_name,
+            cfg=self.cfg,
         )
-        exp.fill_table_from_config()
-        exp.execute(run_experiment)
-    finally:
-        try:
-            os.remove(cfg_path)
-        except OSError:
-            pass
 
+        self.result_processor.process_logs({
+            "pipeline_steps": {
+                "step": global_step,
+                "kind": "BASE",
+                "weights_abs": base_snapshot.weights_abs,
+                "weights_prunable": base_snapshot.weights_prunable,
+                "structs_abs": base_snapshot.structs_abs,
+                "structs_prunable": base_snapshot.structs_prunable,
+                "weights_active_abs": base_snapshot.weights_active_abs,
+                "structs_active_abs": base_snapshot.structs_active_abs,
+                "t_infer_val": base_snapshot.t_infer_val,
+                "Q_val": base_snapshot.Q_val,
+                "t_infer_test": base_snapshot.t_infer_test,
+                "Q_test": base_snapshot.Q_test,
+                "memory_bytes_raw": bytes_raw,
+                "memory_bytes_sparsity": bytes_sparsity,
+                "memory_bytes_raw_zip": bytes_raw_zip,
+                "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                "ram_val_before_bytes": base_snapshot.ram_val_before_bytes,
+                "ram_val_peak_bytes": base_snapshot.ram_val_peak_bytes,
+                "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
+                "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
+                "meta": "",
+            }
+        })
 
-if __name__ == "__main__":
-    main()
+        return global_step + 1
+
+    def _save_pruner_checkpoint_in_db(
+        self,
+        io: RunIO,
+        pruner: BasePruner,
+        global_step: int,
+    ) -> int:
+        if self.cfg is None:
+            raise ValueError("cfg ist nicht gesetzt.")
+
+        snap = pruner.last_snapshot
+        pruner_step: PrunerStep = pruner.get_pruner_step(step_index=global_step)
+
+        cp_name = f"checkpoint{global_step:03d}_{pruner.shortname}_{io.timestamp}"
+        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
+            state=pruner.last_state,
+            checkpoint_name=cp_name,
+            cfg=self.cfg,
+        )
+
+        self.result_processor.process_logs({
+            "pipeline_steps": {
+                "step": global_step,
+                "kind": pruner.shortname,
+                "weights_abs": snap.weights_abs,
+                "weights_prunable": snap.weights_prunable,
+                "structs_abs": snap.structs_abs,
+                "structs_prunable": snap.structs_prunable,
+                "weights_active_abs": snap.weights_active_abs,
+                "structs_active_abs": snap.structs_active_abs,
+                "t_infer_val": snap.t_infer_val,
+                "Q_val": snap.Q_val,
+                "t_infer_test": snap.t_infer_test,
+                "Q_test": snap.Q_test,
+                "memory_bytes_raw": bytes_raw,
+                "memory_bytes_sparsity": bytes_sparsity,
+                "memory_bytes_raw_zip": bytes_raw_zip,
+                "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                "ram_val_before_bytes": snap.ram_val_before_bytes,
+                "ram_val_peak_bytes": snap.ram_val_peak_bytes,
+                "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
+                "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
+                "meta": json.dumps(asdict(pruner_step)),
+            }
+        })
+
+        return global_step + 1
+
+    def _save_tbp_checkpoints_in_db(
+        self,
+        io: RunIO,
+        pruner: TransformerBlockPruner,
+        global_step: int,
+    ) -> int:
+        if self.cfg is None:
+            raise ValueError("cfg ist nicht gesetzt.")
+
+        for block in pruner.blocks:
+            if not block.success or block.snapshot is None:
+                continue
+
+            snap = block.snapshot
+            cp_name = f"checkpoint{global_step:03d}_{pruner.shortname}_block{block.block_idx}_{io.timestamp}"
+            bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
+                state=block.state,
+                checkpoint_name=cp_name,
+                cfg=self.cfg,
+            )
+
+            self.result_processor.process_logs({
+                "pipeline_steps": {
+                    "step": global_step,
+                    "kind": pruner.shortname,
+                    "weights_abs": snap.weights_abs,
+                    "weights_prunable": snap.weights_prunable,
+                    "structs_abs": snap.structs_abs,
+                    "structs_prunable": snap.structs_prunable,
+                    "weights_active_abs": snap.weights_active_abs,
+                    "structs_active_abs": snap.structs_active_abs,
+                    "t_infer_val": snap.t_infer_val,
+                    "Q_val": snap.Q_val,
+                    "t_infer_test": snap.t_infer_test,
+                    "Q_test": snap.Q_test,
+                    "memory_bytes_raw": bytes_raw,
+                    "memory_bytes_sparsity": bytes_sparsity,
+                    "memory_bytes_raw_zip": bytes_raw_zip,
+                    "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                    "ram_val_before_bytes": snap.ram_val_before_bytes,
+                    "ram_val_peak_bytes": snap.ram_val_peak_bytes,
+                    "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
+                    "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
+                    "meta": json.dumps({"block_idx": block.block_idx}),
+                }
+            })
+
+            global_step += 1
+
+        return global_step

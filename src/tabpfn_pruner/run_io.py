@@ -1,19 +1,23 @@
 from __future__ import annotations
+
 import io
-import os
 import json
 import shutil
-from datetime import datetime
+import sys
+import uuid
+import zipfile
 from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, Tuple
 
-import zipfile
-import sys
 import torch
-import uuid
 
-from run_config import RunConfig
+from constants import StorageMode
+from paths import PROJECT_ROOT, project_path
 from pruner_pipeline import PrunerPipeline
+from run_config import RunConfig
+
 
 class Tee(io.TextIOBase):
     """
@@ -39,30 +43,26 @@ class RunIO:
     This class manages the io
     """
     def __init__(self) -> None:
-        self.run_dir: str
-        self.log_path: str
+        self.run_dir: Path
+        self.log_path: Path
         self.timestamp: str
-        self.project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        self.project_root: Path = PROJECT_ROOT
 
     def create_run_dir(self) -> None:
         """
         Create the standard dirs
         """
-        base_dir = os.path.join(self.project_root, "artifacts", "runs")
-        os.makedirs(base_dir, exist_ok=True)
+        base_dir = project_path("artifacts", "runs")
+        base_dir.mkdir(parents=True, exist_ok=True)
 
         self.timestamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S-%f")
         run_id = uuid.uuid4().hex[:8]
 
         run_name = f"run_{self.timestamp}_{run_id}"
-        self.run_dir = os.path.join(base_dir, run_name)
+        self.run_dir = base_dir / run_name
+        self.run_dir.mkdir(parents=True, exist_ok=False)
 
-        os.makedirs(self.run_dir, exist_ok=False)
-
-        self.log_path = os.path.join(
-            self.run_dir,
-            f"tabpfn_prune_log_{self.timestamp}_{run_id}.txt"
-        )
+        self.log_path = self.run_dir / f"tabpfn_prune_log_{self.timestamp}_{run_id}.txt"
 
     @contextmanager
     def logging_to_file(self):
@@ -89,16 +89,15 @@ class RunIO:
         pipeline,
     ) -> None:
         """
-        Saves the runner josn to the location setted in instance
+        Saves the runner json to the location set in instance
         """
         if cfg.runner is not None:
-            src = cfg.runner
-            if not os.path.isfile(src):
+            src = Path(cfg.runner)
+            if not src.is_file():
                 print(f"Warnung: Runner-JSON '{src}' existiert nicht und kann nicht kopiert werden.")
                 return
 
-            dst_name = os.path.basename(src)
-            dst_path = os.path.join(self.run_dir, dst_name)
+            dst_path = self.run_dir / src.name
 
             try:
                 shutil.copy2(src, dst_path)
@@ -108,8 +107,7 @@ class RunIO:
             return
 
         runner_info = cfg.to_runner_json(pipeline=pipeline)
-        runner_filename = f"runner_config_{self.timestamp}.json"
-        runner_path = os.path.join(self.run_dir, runner_filename)
+        runner_path = self.run_dir / f"runner_config_{self.timestamp}.json"
 
         with open(runner_path, "w", encoding="utf-8") as f:
             json.dump(runner_info, f, indent=2)
@@ -119,59 +117,97 @@ class RunIO:
     def save_checkpoint(
         self,
         *,
+        cfg: RunConfig,
         state: Dict[str, Any],
         checkpoint_name: str,
     ) -> Tuple[int, int, int, int]:
-        """
-        Saves the given state with the given name
-        Location is setted in instance
-        """
-        checkpoints_dir = os.path.join(self.run_dir, "checkpoints")
-        os.makedirs(checkpoints_dir, exist_ok=True)
 
-        def _zip_file(src_path: str) -> Tuple[str, int]:
-            zip_path = f"{src_path}.zip"
-            arcname = os.path.basename(src_path)
+        checkpoints_dir = self.run_dir / "checkpoints"
+        checkpoints_dir.mkdir(parents=True, exist_ok=True)
 
+        storage_modes = set(cfg.storage_mode or [])
+
+        def _zip_bytes(data: bytes) -> int:
+            buffer = io.BytesIO()
             compression = zipfile.ZIP_DEFLATED
             try:
-                with zipfile.ZipFile(zip_path, mode="w", compression=compression, compresslevel=9) as zf:
-                    zf.write(src_path, arcname=arcname)
+                with zipfile.ZipFile(buffer, mode="w", compression=compression, compresslevel=9) as zf:
+                    zf.writestr("data.pt", data)
             except (TypeError, RuntimeError):
-                with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_STORED) as zf:
-                    zf.write(src_path, arcname=arcname)
+                with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                    zf.writestr("data.pt", data)
+            return len(buffer.getvalue())
 
-            return zip_path, int(os.path.getsize(zip_path))
+        # -------- RAW --------
+        raw_buffer = io.BytesIO()
+        torch.save(state, raw_buffer)
+        raw_bytes_data = raw_buffer.getvalue()
+        bytes_raw = len(raw_bytes_data)
+        bytes_raw_zip = _zip_bytes(raw_bytes_data)
 
-        raw_path = os.path.join(checkpoints_dir, f"{checkpoint_name}.pt")
-        torch.save(state, raw_path)
-        bytes_raw = int(os.path.getsize(raw_path))
-        _, bytes_raw_zip = _zip_file(raw_path)
-
-        sparse_path = os.path.join(checkpoints_dir, f"{checkpoint_name}_sparse.pt")
+        # -------- SPARSE --------
         sparse_ckpt = self._state_dict_to_sparse_checkpoint(state)
-        torch.save(sparse_ckpt, sparse_path)
-        bytes_sparsity = int(os.path.getsize(sparse_path))
-        _, bytes_sparsity_zip = _zip_file(sparse_path)
+
+        sparse_buffer = io.BytesIO()
+        torch.save(sparse_ckpt, sparse_buffer)
+        sparse_bytes_data = sparse_buffer.getvalue()
+        bytes_sparsity = len(sparse_bytes_data)
+        bytes_sparsity_zip = _zip_bytes(sparse_bytes_data)
+
+        # -------- OPTIONAL FILE SAVE --------
+        if StorageMode.NORMAL in storage_modes:
+            raw_path = checkpoints_dir / f"{checkpoint_name}.pt"
+            sparse_path = checkpoints_dir / f"{checkpoint_name}_sparse.pt"
+
+            with open(raw_path, "wb") as f:
+                f.write(raw_bytes_data)
+
+            with open(sparse_path, "wb") as f:
+                f.write(sparse_bytes_data)
+
+        if StorageMode.ZIPPED in storage_modes:
+            raw_zip_path = checkpoints_dir / f"{checkpoint_name}.pt.zip"
+            sparse_zip_path = checkpoints_dir / f"{checkpoint_name}_sparse.pt.zip"
+
+            with open(raw_zip_path, "wb") as f:
+                f.write(self._zip_to_bytes(raw_bytes_data))
+
+            with open(sparse_zip_path, "wb") as f:
+                f.write(self._zip_to_bytes(sparse_bytes_data))
 
         return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
+    
+    def _zip_to_bytes(self, data: bytes) -> bytes:
+        buffer = io.BytesIO()
+        compression = zipfile.ZIP_DEFLATED
+        try:
+            with zipfile.ZipFile(buffer, mode="w", compression=compression, compresslevel=9) as zf:
+                zf.writestr("data.pt", data)
+        except (TypeError, RuntimeError):
+            with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                zf.writestr("data.pt", data)
+        return buffer.getvalue()
 
     def save_final_model(self, pipeline: PrunerPipeline) -> str:
         """
         Saves the given final state
-        Location is setted in instance
+        Location is set in instance
         """
-        final_path = os.path.join(self.run_dir, "pruned_tab_pfn_final.pt")
+        final_path = self.run_dir / "pruned_tab_pfn_final.pt"
         torch.save(pipeline.final_state, final_path)
         print(f"Final gespeichert: {final_path}")
-        return final_path
+        return str(final_path)
 
-    
-    def _state_dict_to_sparse_checkpoint(self, sd: Dict[str, Any], *, sparsify_if_nz_frac_leq: float = 0.30) -> Dict[str, Any]:
+    def _state_dict_to_sparse_checkpoint(
+        self,
+        sd: Dict[str, Any],
+        *,
+        sparsify_if_nz_frac_leq: float = 0.30,
+    ) -> Dict[str, Any]:
         """
-        Saves the given state with the given name in sparity mode if possible
-        Sparsity would only work, if number of non-zero weigths is < sparsify_if_nz_frac_leq percent
-        Location is setted in instance
+        Saves the given state with the given name in sparsity mode if possible
+        Sparsity would only work, if number of non-zero weights is < sparsify_if_nz_frac_leq percent
+        Location is set in instance
         """
         out: Dict[str, Any] = {
             "__format__": "sparse_state_dict_v2",
@@ -180,7 +216,6 @@ class RunIO:
             "cfg": {"sparsify_if_nz_frac_leq": float(sparsify_if_nz_frac_leq)},
         }
         tensors: Dict[str, Any] = out["tensors"]
-
 
         for k, v in sd.items():
             if not torch.is_tensor(v):
@@ -231,13 +266,12 @@ class RunIO:
             }
 
         return out
-    
 
     def dense_state_dict_from_sparse(
-            self,
+        self,
         sparse_ckpt: Dict[str, Any],
         *,
-        device: torch.device | str | None = None,
+        device: Any = None,
     ) -> Dict[str, Any]:
         """
         Restores a state that was saved in sparsity mode

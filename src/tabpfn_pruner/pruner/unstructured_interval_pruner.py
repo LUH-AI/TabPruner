@@ -1,104 +1,82 @@
-from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Tuple, cast
+
 import torch
 import torch.nn as nn
 
+from constants import PrunerName
+from context.base_context import BaseContext, WeightView
 from pruner.base_interval_pruner import BaseIntervalPruner
-from pruner_utils import PrunerUtils, TabPFNContext
-
-
-@dataclass
-class UnstructuredActiveCtx:
-    """
-    The active context for unstructured pruning
-    Provides an overview of the current pruning for fast overview
-    """
-    params_to_prune: List[Tuple[nn.Module, str]]
-    numels_per_param: List[int]
-    active_indices: torch.Tensor
+from pruner.explorer import Interval
 
 
 class UnstructuredIntervalPruner(BaseIntervalPruner):
     """
-    The unstructured interval pruner prunes certains interval of individual weigths
+    The unstructured interval pruner prunes intervals of active weights.
     """
-    def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
+
+    def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
         super().__init__(
             name="UnstructuredIntervalPruner",
-            shortname="UP",
-            log_label="[UP-INT]",
+            shortname=PrunerName.UP_INT,
             ctx=ctx,
-            qt_abs=qt_abs,
-            metric=metric,
-            average=average,
+            qt_abs=qt_abs
         )
 
-    def _build_active_global_indices_for_prunable_params(self, params_to_prune: List[Tuple[nn.Module, str]]) -> Tuple[torch.Tensor, List[int]]:
+    @staticmethod
+    def _interval_to_slice(num_active: int, start_pct: float, end_pct: float) -> Tuple[int, int]:
         """
-        Builds the global indices of all currently active prunable weights.
+        Convert an interval in percent into a slice on the active weight list.
         """
-        total_elems = 0
-        numels_per_param: List[int] = []
-        for module, name in params_to_prune:
-            w: torch.Tensor = getattr(module, name)
-            n = int(w.numel())
-            numels_per_param.append(n)
-            total_elems += n
+        k_start = int(num_active * (start_pct / 100.0))
+        k_end = int(num_active * (end_pct / 100.0))
 
-        if total_elems == 0:
-            return torch.zeros(0, dtype=torch.long), numels_per_param
+        k_start = max(0, min(num_active, k_start))
+        k_end = max(0, min(num_active, k_end))
 
-        active_global = torch.zeros(total_elems, dtype=torch.bool)
-        offset = 0
-        for (module, name), n in zip(params_to_prune, numels_per_param):
-            w = getattr(module, name).detach()
-            active_local = (w != 0).view(-1).cpu()
-            active_global[offset: offset + n] = active_local
-            offset += n
+        return k_start, k_end
 
-        active_indices = active_global.nonzero(as_tuple=False).view(-1).to(torch.long)
-        return active_indices, numels_per_param
+    def set_prunable_view(self) -> None:
+        """
+        Build one fixed weight view for the current root iteration.
+        """
+        assert self.run_seed is not None
+        self._prunable_view = self.ctx.get_active_weights(seed=int(self.run_seed))
 
+    def get_num_active(self) -> int:
+        """
+        Returns the number of currently active prunable weights
+        in the fixed view of this root iteration.
+        """
+        weights = cast(WeightView, self._prunable_view)
+        return int(weights.active_indices.numel())
 
-    def _collect_active(self, backbone: nn.Module) -> UnstructuredActiveCtx:
+    def apply_interval(self, interval: Interval) -> int:
         """
-        Collects the current active context for unstructured pruning.
+        Applies one interval on the fixed active weight view of this root iteration.
+        The model state changes cumulatively, but the view stays fixed.
         """
-        params_to_prune = PrunerUtils.collect_prunable_params(backbone)
-        active_indices, numels_per_param = self._build_active_global_indices_for_prunable_params(params_to_prune)
-        return UnstructuredActiveCtx(params_to_prune, numels_per_param, active_indices)
+        weights = cast(WeightView, self._prunable_view)
 
-    def _num_active(self, active_ctx: UnstructuredActiveCtx) -> int:
-        """
-        Returns the number of currently active unstructured pruning candidates.
-        """
-        return int(active_ctx.active_indices.numel())
+        active_indices = weights.active_indices
+        params_to_prune = weights.params_to_prune
+        numels_per_param = weights.numels_per_param
 
-    def _apply_candidate(self, active_ctx: UnstructuredActiveCtx, candidate_mask: torch.Tensor) -> int:
-        """
-        Applies the selected unstructured pruning candidate mask to the model.
-        """
-        if candidate_mask.numel() == 0:
+        if active_indices is None or active_indices.numel() == 0:
             return 0
 
-        sel = candidate_mask.nonzero(as_tuple=False).view(-1).to(torch.long)
-        if sel.numel() == 0:
+        num_active = int(active_indices.numel())
+        k_start, k_end = self._interval_to_slice(num_active, interval.start_pct, interval.end_pct)
+
+        if k_end <= k_start:
             return 0
 
-        if active_ctx.active_indices is None or active_ctx.active_indices.numel() == 0:
+        selected_global = active_indices[k_start:k_end]
+        if selected_global.numel() == 0:
             return 0
 
-        global_indices = active_ctx.active_indices[sel]
-
-        if global_indices.numel() == 0:
+        selected_global = torch.unique(selected_global.to(dtype=torch.long).view(-1).cpu())
+        if selected_global.numel() == 0:
             return 0
-
-        global_indices = torch.unique(global_indices.to(dtype=torch.long).view(-1).cpu())
-        if global_indices.numel() == 0:
-            return 0
-
-        params_to_prune = active_ctx.params_to_prune
-        numels_per_param = active_ctx.numels_per_param
 
         if len(params_to_prune) != len(numels_per_param):
             raise ValueError("params_to_prune und numels_per_param müssen gleich lang sein.")
@@ -107,29 +85,33 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
         offset = 0
 
         with torch.no_grad():
-            for (module, name), n in zip(params_to_prune, numels_per_param):
-                n = int(n)
-                if n <= 0:
+            for (module, name), numel in zip(params_to_prune, numels_per_param):
+                numel = int(numel)
+                if numel <= 0:
                     continue
 
-                lo, hi = offset, offset + n
+                lo = offset
+                hi = offset + numel
 
-                sel_g = global_indices[(global_indices >= lo) & (global_indices < hi)]
-                if sel_g.numel() == 0:
+                selected_for_param = selected_global[(selected_global >= lo) & (selected_global < hi)]
+                if selected_for_param.numel() == 0:
                     offset = hi
                     continue
 
-                idx_local = (sel_g - lo).to(torch.long)
+                idx_local = (selected_for_param - lo).to(torch.long)
 
-                W: torch.Tensor = getattr(module, name)
-                flat_w = W.view(-1)
+                weight = getattr(module, name)
+                if not isinstance(weight, torch.Tensor):
+                    offset = hi
+                    continue
 
-                idx_dev = idx_local.to(device=W.device)
+                flat_weight = weight.view(-1)
+                idx_device = idx_local.to(device=weight.device)
 
-                before_nz = (flat_w.index_select(0, idx_dev) != 0)
-                pruned_new += int(before_nz.sum().item())
+                before_non_zero = (flat_weight.index_select(0, idx_device) != 0)
+                pruned_new += int(before_non_zero.sum().item())
 
-                flat_w.index_fill_(0, idx_dev, 0)
+                flat_weight.index_fill_(0, idx_device, 0)
 
                 offset = hi
 

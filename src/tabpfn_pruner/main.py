@@ -1,36 +1,59 @@
 from __future__ import annotations
 
-from run_config import RunConfig
-from pruner_pipeline import PrunerPipeline
+import os
+from copy import deepcopy
+
+from app_config import AppConfigLoader
+from config_resolver import ConfigResolver
+from constants import ExecutionBackend, RunMode
+from experimenter import run_pyexperimenter
+from openml_task_builder import OpenMLTaskBuilder
+from paths import PROJECT_ROOT, project_path
 from run_executer import RunExecuter
-from run_io import RunIO
-
-
-def _save_checkpoints(io: RunIO, pipeline: PrunerPipeline) -> None:
-    """
-    This function is given to the run executer to save the checkpoint
-    """
-    io.save_checkpoint(
-        state=pipeline.base_state,
-        checkpoint_name=f"checkpoint000_BASE_{io.timestamp}",
-    )
-
-    for step_idx, pruner in enumerate(pipeline.steps, start=1):
-        state = pruner.last_state
-        if state is None:
-            continue
-
-        io.save_checkpoint(
-            state=state,
-            checkpoint_name=f"checkpoint{step_idx:03d}_{pruner.shortname}_{io.timestamp}",
-        )
 
 
 def main() -> None:
-    cfg: RunConfig = RunConfig.from_args()
-    
-    run_executer: RunExecuter = RunExecuter()
-    run_executer.run(cfg, _save_checkpoints)
+    os.chdir(PROJECT_ROOT)
+
+    project_path("artifacts", "db").mkdir(parents=True, exist_ok=True)
+    project_path("artifacts", "runs").mkdir(parents=True, exist_ok=True)
+
+    config_path = project_path("config", "config.yml")
+    app_cfg = AppConfigLoader.load(str(config_path))
+
+    if app_cfg.execution.backend == ExecutionBackend.LOCAL:
+        if app_cfg.start.mode == RunMode.TABARENA:
+            suite_id = app_cfg.start.tabarena_suite_id
+            if suite_id is None:
+                raise ValueError("mode='tabarena' benötigt tabarena_suite_id.")
+
+            task_ids = OpenMLTaskBuilder().get_task_ids_from_suite(suite_id)
+
+            for task_id in task_ids:
+                single_app_cfg = deepcopy(app_cfg)
+                single_app_cfg.start.openml_task_id = int(task_id)
+
+                cfg = ConfigResolver().resolve(single_app_cfg)
+                RunExecuter().run(cfg)
+
+            return
+
+        cfg = ConfigResolver().resolve(app_cfg)
+        RunExecuter().run(cfg)
+        return
+
+    if app_cfg.execution.backend == ExecutionBackend.PY_EXPERIMENTER:
+        pyexp_cfg_path = project_path("config", "tabpfn_pruning.yml")
+        log_path = project_path("artifacts", "py-experimenter.log")
+
+        run_pyexperimenter(
+            app_config_path=str(config_path),
+            pyexperimenter_config_path=str(pyexp_cfg_path),
+            log_path=str(log_path),
+        )
+        return
+
+    raise ValueError(f"Unbekannter backend: {app_cfg.execution.backend!r}")
 
 
 if __name__ == "__main__":

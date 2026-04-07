@@ -1,96 +1,68 @@
-from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Tuple, cast
+
 import torch
 import torch.nn as nn
 
+from constants import PrunerName
+from context.base_context import BaseContext, StructView
 from pruner.base_interval_pruner import BaseIntervalPruner
-from pruner_utils import TabPFNContext
-
-
-@dataclass
-class StructuredActiveCtx:
-    """
-    The active context for structured pruning
-    Provides an overview of the current pruning for fast overview
-    """
-    active_structs: List[Tuple[nn.Linear, int]]
+from pruner.explorer import Interval
 
 
 class StructuredIntervalPruner(BaseIntervalPruner):
-    def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
-        """
-        The active context for structured pruning.
-        Provides a compact overview of the current active structures.
-        """
+    """
+    The structured interval pruner prunes intervals of active structures.
+    """
+
+    def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
         super().__init__(
             name="StructuredIntervalPruner",
-            shortname="SP",
-            log_label="[SP-INT]",
+            shortname=PrunerName.SP_INT,
             ctx=ctx,
             qt_abs=qt_abs,
-            metric=metric,
-            average=average,
         )
 
-    def _collect_prunable_linear_modules(self, backbone: nn.Module) -> List[nn.Linear]:
-        """
-        Collects all linear modules that are eligible for structured pruning.
-        """
-        modules: List[nn.Linear] = []
-        for name, module in backbone.named_modules():
-            if not isinstance(module, nn.Linear):
-                continue
-            if not (name.startswith("transformer_encoder.layers.") and ".mlp." in name):
-                continue
-            if hasattr(module, "weight"):
-                modules.append(module)
-        return modules
+    @staticmethod
+    def _interval_to_slice(num_active: int, start_pct: float, end_pct: float) -> Tuple[int, int]:
+        k_start = int(num_active * (start_pct / 100.0))
+        k_end = int(num_active * (end_pct / 100.0))
 
-    def _collect_active(self, backbone: nn.Module) -> StructuredActiveCtx:
-        """
-        Collects all currently active structured pruning candidates from the backbone.
-        """
-        mods = self._collect_prunable_linear_modules(backbone)
+        k_start = max(0, min(num_active, k_start))
+        k_end = max(0, min(num_active, k_end))
 
-        active_structs: List[Tuple[nn.Linear, int]] = []
-        with torch.no_grad():
-            for m in mods:
-                W = m.weight
-                mask = getattr(m, "weight_mask", None)
-                M = mask if mask is not None else (W != 0).to(W.dtype)
+        return k_start, k_end
 
-                row_active = (M.view(W.size(0), -1).sum(dim=1) > 0).cpu()
-                active_rows = row_active.nonzero(as_tuple=False).view(-1).tolist()
-                for r in active_rows:
-                    active_structs.append((m, int(r)))
+    def set_prunable_view(self) -> None:
+        assert self.run_seed is not None
+        self._prunable_view = self.ctx.get_active_structs(seed=int(self.run_seed))
 
-        return StructuredActiveCtx(active_structs=active_structs)
+    def get_num_active(self) -> int:
+        view = cast(StructView, self._prunable_view)
+        return int(len(view.active_structs))
 
-    def _num_active(self, active_ctx: StructuredActiveCtx) -> int:
-        """
-        Returns the number of currently active structured pruning candidates.
-        """
-        return int(len(active_ctx.active_structs))
+    def apply_interval(self, interval: Interval) -> int:
+        view = cast(StructView, self._prunable_view)
+        active_structs = view.active_structs
 
-    def _apply_candidate(self, active_ctx: StructuredActiveCtx, candidate_mask: torch.Tensor) -> int:
-        """
-        Applies the selected structured pruning candidate mask to the model.
-        """
-        sel = candidate_mask.nonzero(as_tuple=False).view(-1).to(torch.long)
-        if sel.numel() == 0 or not active_ctx.active_structs:
+        if not active_structs:
             return 0
 
-        n_struct = len(active_ctx.active_structs)
-        sel = sel[(sel >= 0) & (sel < n_struct)]
-        if sel.numel() == 0:
+        num_active = len(active_structs)
+        k_start, k_end = self._interval_to_slice(num_active, interval.start_pct, interval.end_pct)
+
+        if k_end <= k_start:
+            return 0
+
+        selected_structs = active_structs[k_start:k_end]
+        if not selected_structs:
             return 0
 
         rows_by_module: dict[nn.Linear, set[int]] = {}
-        for i in sel.tolist():
-            m, r = active_ctx.active_structs[int(i)]
-            if not isinstance(m, nn.Linear):
+
+        for module, row_idx in selected_structs:
+            if not isinstance(module, nn.Linear):
                 continue
-            rows_by_module.setdefault(m, set()).add(int(r))
+            rows_by_module.setdefault(module, set()).add(int(row_idx))
 
         if not rows_by_module:
             return 0
@@ -98,24 +70,24 @@ class StructuredIntervalPruner(BaseIntervalPruner):
         pruned_rows_new = 0
 
         with torch.no_grad():
-            for m, rows_set in rows_by_module.items():
+            for module, rows_set in rows_by_module.items():
                 if not rows_set:
                     continue
 
                 rows = sorted(rows_set)
-                rows_t = torch.tensor(rows, device=m.weight.device, dtype=torch.long)
+                rows_t = torch.tensor(rows, device=module.weight.device, dtype=torch.long)
 
-                W = m.weight
-                row_was_active = (W.index_select(0, rows_t).reshape(len(rows), -1) != 0).any(dim=1)
+                weight = module.weight
+                row_was_active = (weight.index_select(0, rows_t).reshape(len(rows), -1) != 0).any(dim=1)
 
-                if m.bias is not None:
-                    row_was_active = row_was_active | (m.bias.index_select(0, rows_t) != 0)
+                if module.bias is not None:
+                    row_was_active = row_was_active | (module.bias.index_select(0, rows_t) != 0)
 
                 pruned_rows_new += int(row_was_active.sum().item())
 
-                m.weight.index_fill_(0, rows_t, 0)
+                module.weight.index_fill_(0, rows_t, 0)
 
-                if m.bias is not None:
-                    m.bias.index_fill_(0, rows_t, 0)
+                if module.bias is not None:
+                    module.bias.index_fill_(0, rows_t, 0)
 
         return int(pruned_rows_new)

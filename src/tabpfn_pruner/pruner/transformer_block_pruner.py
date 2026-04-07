@@ -1,30 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Union
 
 import torch.nn as nn
 
+from constants import PrunerName
+from context.base_context import BaseContext, ModelSnapshot
 from pruner.base_pruner import BasePruner
+from pruner.passthrough_bock import BasePassthroughBlock
 from pruner.pruner_step import PrunerStep, TransformerBlockPrunerStep
-from pruner_utils import ModelSnapshot, PrunerUtils, TabPFNContext
-
-
-class PassthroughBlock(nn.Module):
-    """
-    This PassthroughBlock can be used as a dummy transformer block
-    """
-    def __init__(self, template: Optional[nn.Module] = None) -> None:
-        super().__init__()
-        self.save_peak_mem_factor = getattr(template, "save_peak_mem_factor", 1.0)
-
-        if template is not None:
-            for attr in ("has_separate_parameters", "is_identity", "uses_positional_encoding"):
-                if hasattr(template, attr):
-                    setattr(self, attr, getattr(template, attr))
-
-    def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
-        return x
 
 @dataclass
 class TransformerBlockCandidate:
@@ -46,34 +31,49 @@ class TransformerBlockPruner(BasePruner):
     """
     This pruner is able to prune entire transformer blocks
     """
-    def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
+    def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
         super().__init__(
             name="TransformerBlockPruner",
-            shortname="TBP",
-            log_label="TBP",
+            shortname=PrunerName.TBP,
             ctx=ctx,
             qt_abs=qt_abs,
-            metric=metric,
-            average=average,
         )
 
         self.container_path: Optional[str] = None
         self.block_count: Optional[int] = None
+        self._backbone: Optional[nn.Module] = None
 
         self.blocks: List[TransformerBlockCandidate] = []
 
+    @staticmethod
+    def _count_module_params(module: nn.Module) -> int:
+        """
+        Counts all parameters of an arbitrary nn.Module.
+        This is intentionally local to the pruner because it is not context-specific.
+        """
+        total = 0
+        for param in module.parameters():
+            if param is None:
+                continue
+            total += param.numel()
+        return int(total)
+
     def _prepare_blocks(
         self,
-    ) -> Tuple[nn.Module, Union[nn.Sequential, nn.ModuleList], str]:
-        backbone = PrunerUtils.find_backbone_in_classifier(self.ctx.clf)
-        blocks, path = self._find_block_container(backbone)
+    ) -> tuple[nn.Module, Union[nn.Sequential, nn.ModuleList], str, List[int]]:
+        backbone = self.ctx.find_backbone()
+        block_view = self.ctx.get_transformer_blocks()
+
+        blocks = block_view.container
+        path = block_view.path
+        block_indices = list(block_view.block_indices)
 
         self._backbone = backbone
         self.container_path = path
         self.block_count = len(blocks)
         self.blocks = [TransformerBlockCandidate(block_idx=i) for i in range(len(blocks))]
 
-        return backbone, blocks, path
+        return backbone, blocks, path, block_indices
 
     def get_pruner_step(self, step_index: int) -> TransformerBlockPrunerStep:
         """
@@ -84,114 +84,58 @@ class TransformerBlockPruner(BasePruner):
             shortname=self.shortname,
             removed_indices=[b.block_idx for b in self.blocks if b.success]
         )
-    
-    @staticmethod
-    def _iter_block_containers(
-        root: nn.Module,
-    ) -> Iterable[Tuple[str, Union[nn.Sequential, nn.ModuleList]]]:
-        """
-        Finds all non-empty Sequential or ModuleList containers in the model
-        that may contain transformer blocks.
-        """
-        named = dict(root.named_modules())
-        for full_name, mod in named.items():
-            for attr_name in dir(mod):
-                if attr_name.startswith("_"):
-                    continue
-                try:
-                    attr = getattr(mod, attr_name)
-                except Exception:
-                    continue
-
-                if isinstance(attr, (nn.Sequential, nn.ModuleList)) and len(attr) >= 1:
-                    path = f"{full_name}.{attr_name}" if full_name else attr_name
-                    yield path, attr
-
-    @staticmethod
-    def _find_block_container(
-        backbone: nn.Module,
-    ) -> Tuple[Union[nn.Sequential, nn.ModuleList], str]:
-        """
-        Selects the most likely transformer block container from all found
-        Sequential and ModuleList candidates in the backbone.
-        """
-        candidates: List[Tuple[float, str, Union[nn.Sequential, nn.ModuleList]]] = []
-
-        for path, cont in TransformerBlockPruner._iter_block_containers(backbone):
-            if len(cont) < 2:
-                continue
-
-            blocks_param = 0
-            bonus = 0.0
-
-            for b in cont:
-                p = int(PrunerUtils.get_current_weights_abs(b))
-                blocks_param += p
-
-                tn = type(b).__name__.lower()
-                if "transformer" in tn or "attention" in tn:
-                    bonus += p * 0.5
-                elif "block" in tn or "layer" in tn:
-                    bonus += p * 0.1
-
-            if blocks_param <= 0:
-                continue
-
-            score = float(blocks_param) + float(bonus)
-            candidates.append((score, path, cont))
-
-        if not candidates:
-            raise RuntimeError(
-                "Kein geeigneter Block-Container gefunden "
-                "(ModuleList/Sequential mit >=2 Blöcken und >0 Parametern)."
-            )
-
-        candidates.sort(key=lambda t: t[0], reverse=True)
-        _, best_path, best_cont = candidates[0]
-        return best_cont, best_path
 
     def run(self) -> "TransformerBlockPruner":
         """
         Runs the transformer block pruning process by testing the removal of
         individual blocks and keeping only those that satisfy the quality threshold.
         """
-        backbone, blocks, path = self._prepare_blocks()
+        backbone, blocks, path, order = self._prepare_blocks()
 
-        print(f"[TBP] Container={path} | blocks={len(blocks)}")
-
-        order = [i for i, b in enumerate(blocks) if not isinstance(b, PassthroughBlock)]
-        print(f"[TBP] Prüfreihenfolge: {order}")
+        print(f"[{self.shortname}] Container={path} | blocks={len(blocks)}")
+        print(f"[{self.shortname}] Prüfreihenfolge: {order}")
 
         for i in order:
+            if i < 0 or i >= len(blocks):
+                print(f"[{self.shortname}] skip invalid idx={i}")
+                continue
+
+            if isinstance(blocks[i], BasePassthroughBlock):
+                print(f"[{self.shortname}] skip already-passthrough idx={i}")
+                continue
+
             cand = self.blocks[i]
             original = blocks[i]
-            cand.block_params = PrunerUtils.get_current_weights_abs(original)
+            cand.block_params = self._count_module_params(original)
 
-            blocks[i] = PassthroughBlock(template=original)
-            cand.state = PrunerUtils.snapshot_state_dict(backbone)
+            blocks[i] = self.ctx.get_passthrough_block(template=original)
+            cand.state = self.ctx.snapshot_state_dict()
 
             try:
-                snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
+                snap = self.ctx.evaluate_and_snapshot()
 
-                cand.metric = self.metric
+                cand.metric = self.ctx.metric
                 cand.snapshot = snap
                 cand.tested = True
 
                 cand_Q_val = cand.snapshot.Q_val if cand.snapshot is not None else float("-inf")
                 cand_t_val = cand.snapshot.t_infer_val if cand.snapshot is not None else 0.0
+                cand.success = self.ctx.satisfy_qt(cand_Q_val, self.qt_abs)
 
-                if cand_Q_val >= self.qt_abs:
-                    cand.success = True
-                    print(
-                        f"[TBP] REMOVE {i} | params={cand.block_params} | "
-                        f"{cand.metric.upper()}={cand_Q_val:.4f} >= QT_abs={self.qt_abs:.4f} | t={cand_t_val:.3f}s"
-                    )
+                if self.ctx.is_higher_better():
+                    success_op = ">="
+                    fail_op = "<"
                 else:
-                    cand.success = False
-                    blocks[i] = original
+                    success_op = "<="
+                    fail_op = ">"
+
+                if cand.success:
                     print(
-                        f"[TBP] KEEP   {i} | {cand.metric.upper()}={cand_Q_val:.4f} < QT_abs={self.qt_abs:.4f} (Rollback)"
-                    )
+                        f"[{self.shortname}] REMOVE {i} | params={cand.block_params} | "
+                        f"{cand.metric.upper()}={cand_Q_val:.4f} {success_op} QT_abs={self.qt_abs:.4f} | t={cand_t_val:.3f}s")
+                else:
+                    blocks[i] = original
+                    print(f"[{self.shortname}] KEEP   {i} | {cand.metric.upper()}={cand_Q_val:.4f} {fail_op} QT_abs={self.qt_abs:.4f} (Rollback)")
 
             except Exception as e:
                 blocks[i] = original
@@ -200,10 +144,10 @@ class TransformerBlockPruner(BasePruner):
                 cand.snapshot = None
                 cand.metric = ""
                 cand.state = None
-                print(f"[TBP] ERROR  {i}: {type(e).__name__}: {e} (Rollback)")
+                print(f"[{self.shortname}] ERROR  {i}: {type(e).__name__}: {e} (Rollback)")
 
-        state = PrunerUtils.snapshot_state_dict(backbone)
-        snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
+        state = self.ctx.snapshot_state_dict()
+        snap = self.ctx.evaluate_and_snapshot()
         self._set_last(state=state, snapshot=snap)
 
         return self
@@ -217,36 +161,37 @@ class TransformerBlockPruner(BasePruner):
         in the runner step and evaluating the resulting model.
         """
         if not isinstance(step, TransformerBlockPrunerStep):
-            raise TypeError(f"TBP: falscher Step-Typ: {type(step).__name__}")
+            raise TypeError(f"{self.shortname}: falscher Step-Typ: {type(step).__name__}")
 
         removed = sorted({int(i) for i in (step.removed_indices or [])})
 
-        backbone, blocks, path = self._prepare_blocks()
+        backbone, blocks, path, valid_indices = self._prepare_blocks()
+        valid_index_set = set(valid_indices)
 
-        print(f"[TBP/REPLAY] Container={path} | removed_indices={removed}")
+        print(f"[{self.shortname}/REPLAY] Container={path} | removed_indices={removed}")
 
         for i in removed:
-            if i < 0 or i >= len(blocks):
-                print(f"[TBP/REPLAY] skip invalid idx={i}")
+            if i not in valid_index_set:
+                print(f"[{self.shortname}/REPLAY] skip invalid idx={i}")
                 continue
 
             cand = self.blocks[i]
 
-            if isinstance(blocks[i], PassthroughBlock):
+            if isinstance(blocks[i], BasePassthroughBlock):
                 cand.block_params = 0
                 cand.tested = True
                 cand.success = True
-                cand.state = PrunerUtils.snapshot_state_dict(backbone)
+                cand.state = self.ctx.snapshot_state_dict()
 
-                snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
-                cand.metric = self.metric
+                snap = self.ctx.evaluate_and_snapshot()
+                cand.metric = self.ctx.metric
                 cand.snapshot = snap
 
                 cand_Q_val = float(cand.snapshot.Q_val) if cand.snapshot is not None else float("-inf")
                 cand_t_val = float(cand.snapshot.t_infer_val) if cand.snapshot is not None else 0.0
 
                 print(
-                    f"[TBP/REPLAY] already-passthrough {i} | params=0 | "
+                    f"[{self.shortname}/REPLAY] already-passthrough {i} | params=0 | "
                     f"{cand.metric.upper()}={cand_Q_val:.4f} | t={cand_t_val:.3f}s"
                 )
                 continue
@@ -254,21 +199,22 @@ class TransformerBlockPruner(BasePruner):
             cand.block_params = self._apply_passthrough(blocks, i)
             cand.tested = True
             cand.success = True
+            cand.state = self.ctx.snapshot_state_dict()
 
-            snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
-            cand.metric = self.metric
+            snap = self.ctx.evaluate_and_snapshot()
+            cand.metric = self.ctx.metric
             cand.snapshot = snap
 
             cand_Q_val = float(cand.snapshot.Q_val) if cand.snapshot is not None else float("-inf")
             cand_t_val = float(cand.snapshot.t_infer_val) if cand.snapshot is not None else 0.0
 
             print(
-                f"[TBP/REPLAY] removed {i} | params={cand.block_params} | "
+                f"[{self.shortname}/REPLAY] removed {i} | params={cand.block_params} | "
                 f"{cand.metric.upper()}={cand_Q_val:.4f} | t={cand_t_val:.3f}s"
             )
 
-        state = PrunerUtils.snapshot_state_dict(backbone)
-        snap = PrunerUtils.evaluate_and_snapshot(self.ctx, self.metric, self.average)
+        state = self.ctx.snapshot_state_dict()
+        snap = self.ctx.evaluate_and_snapshot()
         self._set_last(state=state, snapshot=snap)
 
         return self
@@ -276,9 +222,10 @@ class TransformerBlockPruner(BasePruner):
     def _apply_passthrough(self, blocks: Union[nn.Sequential, nn.ModuleList], idx: int) -> int:
         if idx < 0 or idx >= len(blocks):
             return 0
-        if isinstance(blocks[idx], PassthroughBlock):
+        if isinstance(blocks[idx], BasePassthroughBlock):
             return 0
+
         original = blocks[idx]
-        p = PrunerUtils.get_current_weights_abs(original)
-        blocks[idx] = PassthroughBlock(template=original)
-        return int(p)
+        param_count = self._count_module_params(original)
+        blocks[idx] = self.ctx.get_passthrough_block(template=original)
+        return int(param_count)

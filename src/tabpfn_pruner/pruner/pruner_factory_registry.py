@@ -1,11 +1,12 @@
 from __future__ import annotations
 from typing import Callable, Dict
 
+from constants import PrunerName
+from context.base_context import BaseContext
 from pruner.base_pruner import BasePruner
 from pruner.structured_interval_pruner import StructuredIntervalPruner
 from pruner.transformer_block_pruner import TransformerBlockPruner
 from pruner.unstructured_interval_pruner import UnstructuredIntervalPruner
-from pruner_utils import TabPFNContext
 
 
 FactoryFn = Callable[[], BasePruner]
@@ -15,16 +16,14 @@ class PrunerFactoryRegistry:
     """
     Factory to create new pruners
     """
-    def __init__(self, *, ctx: TabPFNContext, qt_abs: float, metric: str, average: str) -> None:
+    def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
         self.ctx = ctx
         self.qt_abs = float(qt_abs)
-        self.metric = str(metric)
-        self.average = str(average)
 
         self.factories: Dict[str, FactoryFn] = {
-            "UP": lambda: UnstructuredIntervalPruner(ctx=self.ctx, qt_abs=self.qt_abs, metric=self.metric, average=self.average),
-            "SP": lambda: StructuredIntervalPruner(ctx=self.ctx, qt_abs=self.qt_abs, metric=self.metric, average=self.average),
-            "TBP": lambda: TransformerBlockPruner(ctx=self.ctx, qt_abs=self.qt_abs, metric=self.metric, average=self.average),
+            PrunerName.UP_INT: lambda: UnstructuredIntervalPruner(ctx=self.ctx, qt_abs=self.qt_abs),
+            PrunerName.SP_INT: lambda: StructuredIntervalPruner(ctx=self.ctx, qt_abs=self.qt_abs),
+            PrunerName.TBP: lambda: TransformerBlockPruner(ctx=self.ctx, qt_abs=self.qt_abs),
         }
 
     def create(self, shortname: str) -> BasePruner:

@@ -1,0 +1,68 @@
+# Central default configuration for all start modes.
+#
+# Override rules by mode:
+# - dataset:
+#   No automatic overrides.
+#   openml_dataset_id must be set.
+#   target_col and metrics are taken directly from this config.
+#
+# - task:
+#   openml_task_id must be set.
+#   Overrides:
+#   - openml_dataset_id
+#   - target_col
+#   - metric_cl or metric_reg
+#
+# - tabarena:
+#   tabarena_suite_id and openml_task_id must be set.
+#   Overrides:
+#   - openml_dataset_id
+#   - target_col
+#   - metric_cl or metric_reg
+#
+# - runner:
+#   runner_path must be set.
+#   Pipeline steps and runner parameters are loaded from the runner file.
+#   Values from this config only remain relevant where they are intentionally
+#   not replaced by the runner, e.g. storage_mode or debug_print.
+#
+# Execution with py_experimenter:
+# - This config is always the base configuration.
+# - Values from the experimenter yml override the values defined here.
+# - After that, the mode-specific overrides from above are applied.
+
+execution:
+  backend: py_experimenter  # local | py_experimenter
+
+start:
+  mode: tabarena  # dataset | task | tabarena | runner
+  tabarena_suite_id: 457  # Required for mode=tabarena; TabArena Suite v1: 457
+  openml_task_id: 363629  # Required for mode=task or mode=tabarena with backend local
+  openml_dataset_id: 46913  # Required for mode=dataset with backend local
+  runner_path: 'c:\Users\Merlin\Documents\Uni\Bacheloararbeit\dev\BSc_MerlinRoechert_TabPruner\artifacts\runs\run_2026-04-07-01-45-59-190994_e98e6946\runner_config_2026-04-07-01-45-59-190994.json'  # Required for mode=runner
+
+run:
+  qt_pct: 5.0
+  seed: 0
+  outer_fold: 3
+  inner_fold: 8
+
+  iterator: search  # search | fixed | runner
+  pruners: [UP-INT, SP-INT]  # UP-INT | SP-INT
+  pipeline_order: null  # null or list from [TBP, UP-INT, SP-INT]
+  prepruner: null  # null | TBP | UP-INT | SP-INT
+  iterations: 20
+
+  metric_cl: predictive_accuracy  # predictive_accuracy | f_measure | area_under_roc_curve | log_loss
+  metric_reg: root_mean_squared_error  # mean_squared_error | root_mean_squared_error | mean_absolute_error
+  qt_avg: macro  # micro | macro
+  target_col: null  # Only directly relevant for mode=dataset; overridden in task/tabarena mode; If none, default of target column of the dataset is used
+
+  up_attempts_per_width: 5
+  sp_attempts_per_width: 5
+  explorer_min_intervals: 3
+  explorer_max_depth: 2
+
+  debug_print: true
+  context: TabPFN2_5  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
+  storage_mode: null  # normal | zipped; [normal, zipped]

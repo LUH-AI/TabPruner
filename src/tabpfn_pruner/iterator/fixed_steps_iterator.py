@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
+from context.base_context import BaseContext, ModelSnapshot
 from iterator.base_iterator import BaseIterator
 from pruner.base_pruner import BasePruner
 from pruner.pruner_state_manager import PrunerStateManager
 from pruner.pruner_step import PrunerStep
 from pruner.pruner_factory_registry import PrunerFactoryRegistry
-from pruner_utils import PrunerUtils, TabPFNContext
 
 
 class FixedStepsIterator(BaseIterator):
@@ -21,8 +21,6 @@ class FixedStepsIterator(BaseIterator):
         self,
         *,
         qt_abs: float,
-        metric: str,
-        average: str,
         pruner_state_manager: PrunerStateManager,
         pruner_factory_registry: PrunerFactoryRegistry,
         order: Sequence[str],
@@ -31,8 +29,6 @@ class FixedStepsIterator(BaseIterator):
     ) -> None:
         super().__init__(
             qt_abs=qt_abs,
-            metric=metric,
-            average=average,
             pruner_state_manager=pruner_state_manager,
             pruner_factory_registry=pruner_factory_registry,
         )
@@ -52,7 +48,7 @@ class FixedStepsIterator(BaseIterator):
         self._cycle_changed = False
         return True
 
-    def next(self, ctx: TabPFNContext) -> Optional[BasePruner]:
+    def next(self, ctx: BaseContext) -> Optional[BasePruner]:
         """
         Start the pruning process
         """
@@ -64,7 +60,7 @@ class FixedStepsIterator(BaseIterator):
             self.done = True
             return None
 
-        backbone = PrunerUtils.find_backbone_in_classifier(ctx.clf)
+        backbone = ctx.find_backbone()
 
         while True:
             if self._order_idx >= len(self.order):
@@ -73,21 +69,25 @@ class FixedStepsIterator(BaseIterator):
 
             short = self.order[self._order_idx]
 
-            base_state = PrunerUtils.snapshot_state_dict(backbone)
-            base_nz = PrunerUtils.get_current_weights_active_abs(backbone)
+            base_state = ctx.snapshot_state_dict()
+            base_nz = ctx.get_current_weights_active_abs()
 
             pruner: BasePruner = self._factory.create(short)
             pruner.pruner_state = self.pruner_state_manager.get_state(pruner.shortname)
             pruner.run()
 
-            snap = pruner.last_snapshot
+            snap: ModelSnapshot = pruner.last_snapshot
+
+            # Pruning didnt work out, so skip
             if pruner.last_state is None or snap is None:
                 backbone.load_state_dict(base_state)
                 self._order_idx += 1
                 continue
 
             cand_nz = int(snap.weights_active_abs)
-            if snap.Q_val < self.qt_abs or cand_nz >= base_nz:
+
+            # Pruner not good enough OR nothing was pruned, so skip
+            if not ctx.satisfy_qt(snap.Q_val, self.qt_abs) or cand_nz >= base_nz:
                 backbone.load_state_dict(base_state)
                 self._order_idx += 1
                 continue
