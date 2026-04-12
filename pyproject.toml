@@ -29,17 +29,10 @@ dependencies = []
 
 [project.optional-dependencies]
 experiments = [
-  "openml",
-  "py-experimenter",
-  "priorlabs",
-  "tabicl",
-  "tabpfn",
-]
-
-cuda = [
-  "torch==2.7.0",
-  "torchvision==0.22.0",
-  "torchaudio==2.7.0",
+  "openml==0.15.1",
+  "py-experimenter==1.4.2",
+  "tabicl==2.0.3",
+  "tabpfn==7.0.1",
 ]
 
 test = [
