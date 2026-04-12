@@ -3,67 +3,68 @@ name = "tabpfn-pruner"
 version = "0.1.0"
 description = "Pruning pipeline for TabPFN: unstructured, structured and transformer-layer pruning"
 readme = "README.md"
+
 authors = [
-  {name = "Merlin Roechert", email = "merlinroechert@gmail.com"}
+  { name = "Merlin Roechert", email = "merlinroechert@gmail.com" }
 ]
+
 maintainers = [
-  {name = "Merlin Roechert", email = "merlinroechert@gmail.com"}
+  { name = "Merlin Roechert", email = "merlinroechert@gmail.com" }
 ]
+
+license = { text = "MIT" }
+
 classifiers = [
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.11",
   "Operating System :: OS Independent",
   "Intended Audience :: Science/Research",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-license = {text = "MIT"}
-dependencies = [
-  "typer",
-  "torch",
-  "numpy",
-  "tabpfn",
-  "py_experimenter",
-  "pandas",
-  "psutil",
-  "scikit-learn",
-]
-requires-python = ">=3.9"
+
+requires-python = ">=3.11,<3.12"
+
+dependencies = []
 
 [project.optional-dependencies]
+experiments = [
+  "openml",
+  "py-experimenter",
+  "priorlabs",
+  "tabicl",
+  "tabpfn",
+]
+
+cuda = [
+  "torch==2.7.0",
+  "torchvision==0.22.0",
+  "torchaudio==2.7.0",
+]
+
 test = [
-    "coverage",  # testing
-    "pytest",  # testing
-    "ruff",  # linting
-    "ty", # checking types
-    "ipdb", # debugging
+  "coverage",
+  "pytest",
+  "ruff",
+  "ty",
+  "ipdb",
 ]
 
 [project.urls]
+homepage = "https://github.com/MerlinRoechert/tabpfn_pruner"
 bugs = "https://github.com/MerlinRoechert/tabpfn_pruner/issues"
 changelog = "https://github.com/MerlinRoechert/tabpfn_pruner/blob/master/changelog.md"
-homepage = "https://github.com/MerlinRoechert/tabpfn_pruner"
 
 [project.scripts]
 tabpfn_pruner = "tabpfn_pruner.cli:app"
-
-[tool.ty]
-# All rules are enabled as "error" by default; no need to specify unless overriding.
-# Example override: relax a rule for the entire project (uncomment if needed).
-# rules.TY015 = "warn"  # For invalid-argument-type, warn instead of error.
 
 [tool.ruff]
 line-length = 120
 
 [tool.ruff.lint]
-select = [
-    "E",   # pycodestyle errors
-    "W",   # pycodestyle warnings
-    "F",   # Pyflakes
-    "I",   # isort
-    "B",   # flake8-bugbear
-    "UP",  # pyupgrade
-]
+select = ["E", "W", "F", "I", "B", "UP"]
+
+[tool.ty]
 
 [tool.uv]
 package = true
