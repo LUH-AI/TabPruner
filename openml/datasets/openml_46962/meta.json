@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46962,
+  "dataset_name": "taiwanese_bankruptcy_prediction",
+  "target_name": "Bankrupt",
+  "num_samples": 6819
+}

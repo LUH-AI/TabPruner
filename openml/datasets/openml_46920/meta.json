@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46920,
+  "dataset_name": "customer_satisfaction_in_airline",
+  "target_name": "satisfaction",
+  "num_samples": 129880
+}

@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46964,
+  "dataset_name": "wine_quality",
+  "target_name": "median_wine_quality",
+  "num_samples": 6497
+}

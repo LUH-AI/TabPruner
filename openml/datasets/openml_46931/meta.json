@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46931,
+  "dataset_name": "healthcare_insurance_expenses",
+  "target_name": "charges",
+  "num_samples": 1338
+}

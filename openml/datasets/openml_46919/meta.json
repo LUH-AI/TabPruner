@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46919,
+  "dataset_name": "credit_card_clients_default",
+  "target_name": "DefaultOnPaymentNextMonth",
+  "num_samples": 30000
+}

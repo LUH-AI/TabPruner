@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46917,
+  "dataset_name": "concrete_compressive_strength",
+  "target_name": "ConcreteCompressiveStrength",
+  "num_samples": 1030
+}

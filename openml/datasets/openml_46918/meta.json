@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46918,
+  "dataset_name": "credit-g",
+  "target_name": "good_or_bad_customer",
+  "num_samples": 1000
+}

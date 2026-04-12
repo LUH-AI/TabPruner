@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46960,
+  "dataset_name": "students_dropout_and_academic_success",
+  "target_name": "AcademicOutcome",
+  "num_samples": 4424
+}

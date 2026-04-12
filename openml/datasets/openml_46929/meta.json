@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46929,
+  "dataset_name": "GiveMeSomeCredit",
+  "target_name": "FinancialDistressNextTwoYears",
+  "num_samples": 150000
+}

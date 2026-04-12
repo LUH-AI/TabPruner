@@ -1,0 +1,6 @@
+{
+  "dataset_id": 46911,
+  "dataset_name": "Bank_Customer_Churn",
+  "target_name": "churn",
+  "num_samples": 10000
+}
