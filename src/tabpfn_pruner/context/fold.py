@@ -1,5 +1,8 @@
-from dataclasses import dataclass
-from typing import List
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from typing import Any, List
 
 import numpy as np
 import pandas as pd
@@ -24,30 +27,75 @@ class InnerFold:
 
 @dataclass
 class OuterFold:
+    train_fold: Fold
     inner_folds: List[InnerFold]
     test_fold: Fold
 
-    def merged_inner_fold(self) -> Fold:
-        X_parts: List[pd.DataFrame] = []
-        y_parts: List[np.ndarray] = []
+@dataclass
+class InnerFoldRuntime:
+    inner_fold: InnerFold
+    model: Any
 
-        for inner_fold in self.inner_folds:
-            merged_context = inner_fold.merged_context_folds()
-            X_parts.append(merged_context.X)
-            y_parts.append(merged_context.y)
 
-            X_parts.append(inner_fold.valid_fold.X)
-            y_parts.append(inner_fold.valid_fold.y)
+@dataclass
+class OuterFoldRuntime:
+    outer_fold: OuterFold
+    inner_runtimes: List[InnerFoldRuntime]
+    outer_model: Any
 
-        X = pd.concat(X_parts, ignore_index=True)
-        y = np.concatenate(y_parts, axis=0)
+    def get_inner_model(self, inner_idx: int) -> Any:
+        return self.inner_runtimes[inner_idx].model
+    
+    def get_inner_models(self) -> List[Any]:
+        models: List[Any] = []
+        for inner_fold_runtime in self.inner_runtimes:
+            models.append(inner_fold_runtime.model)
 
-        X = X.drop_duplicates().reset_index(drop=True)
+        return models
 
-        if len(X) != len(y):
-            raise ValueError(
-                "Nach dem Mergen der inner folds passt die Länge von X und y nicht mehr zusammen. "
-                "Speichere für OuterFold besser direkt den train_fold separat."
+class OuterFoldRuntimeBuilder:
+    @staticmethod
+    def build(
+        *,
+        base_model: Any,
+        outer_fold: OuterFold,
+    ) -> OuterFoldRuntime:
+        print(
+            f"[BUILD][OUTER] train={len(outer_fold.train_fold.X)} | "
+            f"test={len(outer_fold.test_fold.X)} | "
+            f"inner_folds={len(outer_fold.inner_folds)}"
+        )
+
+        inner_runtimes: List[InnerFoldRuntime] = []
+
+        for idx, inner_fold in enumerate(outer_fold.inner_folds, start=1):
+            context_fold = inner_fold.merged_context_folds()
+
+            print(
+                f"[BUILD][INNER] {idx}/{len(outer_fold.inner_folds)} | "
+                f"context={len(context_fold.X)} | "
+                f"valid={len(inner_fold.valid_fold.X)}"
             )
 
-        return Fold(X=X, y=y)
+            model = copy.deepcopy(base_model)
+            model.fit(context_fold.X, context_fold.y)
+
+            inner_runtimes.append(
+                InnerFoldRuntime(
+                    inner_fold=inner_fold,
+                    model=model,
+                )
+            )
+
+        print("[BUILD][OUTER] train outer model")
+
+        outer_model = copy.deepcopy(base_model)
+        outer_model.fit(outer_fold.train_fold.X, outer_fold.train_fold.y)
+
+        print("[BUILD][OUTER] done")
+
+        return OuterFoldRuntime(
+            outer_fold=outer_fold,
+            inner_runtimes=inner_runtimes,
+            outer_model=outer_model,
+        )

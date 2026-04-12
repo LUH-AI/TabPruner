@@ -1,19 +1,15 @@
-from typing import Tuple, cast
+from typing import Tuple, cast, Any
 
 import torch
 import torch.nn as nn
 
 from constants import PrunerName
-from context.base_context import BaseContext, StructView
+from context.base_context import BaseContext, StructView, PrunableView
 from pruner.base_interval_pruner import BaseIntervalPruner
 from pruner.explorer import Interval
 
 
 class StructuredIntervalPruner(BaseIntervalPruner):
-    """
-    The structured interval pruner prunes intervals of active structures.
-    """
-
     def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
         super().__init__(
             name="StructuredIntervalPruner",
@@ -32,17 +28,17 @@ class StructuredIntervalPruner(BaseIntervalPruner):
 
         return k_start, k_end
 
-    def set_prunable_view(self) -> None:
+    def set_prunable_view(self, model: Any) -> PrunableView:
         assert self.run_seed is not None
-        self._prunable_view = self.ctx.get_active_structs(seed=int(self.run_seed))
+        return self.ctx.get_active_structs(model=model, seed=int(self.run_seed))
 
-    def get_num_active(self) -> int:
-        view = cast(StructView, self._prunable_view)
-        return int(len(view.active_structs))
+    def get_num_active(self, view: PrunableView) -> int:
+        struct_view = cast(StructView, view)
+        return int(len(struct_view.active_structs))
 
-    def apply_interval(self, interval: Interval) -> int:
-        view = cast(StructView, self._prunable_view)
-        active_structs = view.active_structs
+    def apply_interval(self, model: Any, view: PrunableView, interval: Interval) -> int:
+        struct_view = cast(StructView, view)
+        active_structs = struct_view.active_structs
 
         if not active_structs:
             return 0

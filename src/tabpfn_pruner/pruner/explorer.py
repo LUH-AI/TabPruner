@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, List, Optional
 
-from constants import ClassificationMetric
+from context.base_context import ModelSnapshot
 
 if TYPE_CHECKING:
     from pruner.base_interval_pruner import BaseIntervalPruner
@@ -16,12 +17,10 @@ class Interval:
     Q_val: float = float("-inf")
     t_val: float = 0.0
     success: bool = False
+    snapshot: Optional[ModelSnapshot] = None
 
 
 class Explorer:
-    """
-    The explorer can be used to applie pruning in an interval depth search
-    """
     def __init__(
         self,
         pruner: "BaseIntervalPruner",
@@ -33,7 +32,7 @@ class Explorer:
         depth_remaining: int,
         intervals_remaining: int,
         num_active: int,
-        seed: int
+        seed: int,
     ) -> None:
         self.pruner = pruner
 
@@ -104,24 +103,22 @@ class Explorer:
             f"depth_remaining={self.depth_remaining}"
         )
 
-        current_state = self.pruner._snapshot_module_state(self.pruner._backbone)
-
         for interval in self.intervals:
-            self.pruner._backbone.load_state_dict(current_state)
+            working_before = self.pruner.ctx.capture_working_state()
 
-            newly_selected = int(self.pruner.apply_interval(interval))
-            self.had_multi_candidate = self.had_multi_candidate or (newly_selected > 1)
+            def apply_pruning(model, interval_obj: Interval = interval) -> None:
+                view = self.pruner.set_prunable_view(model)
+                newly_selected = int(self.pruner.apply_interval(model, view, interval_obj))
+                if newly_selected > 1:
+                    self.had_multi_candidate = True
 
-            if newly_selected <= 0:
-                interval.Q_val = float("-inf")
-                interval.t_val = 0.0
-                interval.success = False
-                self.pruner._backbone.load_state_dict(current_state)
-                continue
+            snap = self.pruner.ctx.prune(
+                apply_pruning=apply_pruning,
+            )
 
-            quality_result = self.pruner.ctx.compute_quality()
-            interval.Q_val = quality_result.metric_value
-            interval.t_val = quality_result.duration_time
+            interval.snapshot = snap
+            interval.Q_val = float(snap.Q_val)
+            interval.t_val = float(snap.t_infer_val)
             interval.success = self.pruner.ctx.satisfy_qt(interval.Q_val, self.pruner.qt_abs)
 
             print(
@@ -130,7 +127,6 @@ class Explorer:
             )
 
             if interval.success:
-                current_state = self.pruner._snapshot_module_state(self.pruner._backbone)
                 self.accepted_intervals.append(interval)
                 self.last_accepted_interval = interval
 
@@ -139,7 +135,7 @@ class Explorer:
 
                 self.intervals_remaining -= 1
             else:
-                self.pruner._backbone.load_state_dict(current_state)
+                self.pruner.ctx.restore_working_state(working_before)
 
         if self.intervals_remaining <= 0:
             return
@@ -168,8 +164,6 @@ class Explorer:
 
             child_intervals = min(10, n_child)
 
-            self.pruner._backbone.load_state_dict(current_state)
-
             child = Explorer(
                 pruner=self.pruner,
                 start_pct=refine_it.start_pct,
@@ -179,13 +173,12 @@ class Explorer:
                 depth_remaining=self.depth_remaining - 1,
                 intervals_remaining=self.intervals_remaining,
                 num_active=self.num_active,
-                seed=self.seed
+                seed=self.seed,
             )
             self.children.append(child)
 
             child.search()
 
-            current_state = self.pruner._snapshot_module_state(self.pruner._backbone)
             self.intervals_remaining = child.intervals_remaining
             self._inherit_last_from_child(child)
 

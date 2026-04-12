@@ -9,6 +9,7 @@ from constants import ExecutionBackend, RunMode
 from experimenter import run_pyexperimenter
 from openml_task_builder import OpenMLTaskBuilder
 from paths import PROJECT_ROOT, project_path
+from restore_executer import RestoreExecuter
 from run_executer import RunExecuter
 
 
@@ -20,6 +21,15 @@ def main() -> None:
 
     config_path = project_path("config", "config.yml")
     app_cfg = AppConfigLoader.load(str(config_path))
+
+    if app_cfg.start.mode == RunMode.RESTORE:
+        restore_path = app_cfg.start.restore_path
+        if restore_path is None:
+            raise ValueError("mode='restore' benötigt restore_path.")
+
+        cfg = ConfigResolver().resolve(app_cfg)
+        RestoreExecuter().restore(cfg=cfg, restore_path=restore_path)
+        return
 
     if app_cfg.execution.backend == ExecutionBackend.LOCAL:
         if app_cfg.start.mode == RunMode.TABARENA:

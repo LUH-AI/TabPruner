@@ -9,6 +9,7 @@ from constants import (
     IteratorType,
     QTAverage,
     RegressionMetric,
+    RunMode,
 )
 from openml_task import OpenMLTask
 from pruner.pruner_step import PrunerStep
@@ -33,6 +34,7 @@ class RunConfig:
     metric_cl: Optional[str] = ClassificationMetric.ACCURACY
     metric_reg: Optional[str] = RegressionMetric.RMSE
     target_col: Optional[str] = None
+    runner_outer_fold: Optional[int] = None
 
     up_attempts_per_width: int = 5
     sp_attempts_per_width: int = 5
@@ -72,34 +74,56 @@ class RunConfig:
 
     def validate(self) -> None:
         self._validate_mode_requirements()
+
+        if self.mode == RunMode.RESTORE:
+            self._validate_restore_requirements()
+            return
+
         self._validate_iterator_requirements()
 
     def _validate_mode_requirements(self) -> None:
-        if self.mode == "tabarena":
+        if self.mode == RunMode.TABARENA:
             if self.tabarena_suite_id is None:
                 raise ValueError("mode='tabarena' benötigt tabarena_suite_id.")
             if self.openml_task_id is None:
                 raise ValueError("mode='tabarena' benötigt openml_task_id.")
             return
 
-        if self.mode == "task":
+        if self.mode == RunMode.TASK:
             if self.openml_task_id is None:
                 raise ValueError("mode='task' benötigt openml_task_id.")
             return
 
-        if self.mode == "dataset":
+        if self.mode == RunMode.DATASET:
             if self.openml_dataset_id is None:
                 raise ValueError("mode='dataset' benötigt openml_dataset_id.")
             return
 
-        if self.mode == "runner":
+        if self.mode == RunMode.RUNNER:
             if self.runner is None:
                 raise ValueError("mode='runner' benötigt runner.")
             if not self.pipeline_steps:
                 raise ValueError("mode='runner' benötigt pipeline_steps.")
             return
 
+        if self.mode == RunMode.RESTORE:
+            if self.openml_dataset_id is None:
+                raise ValueError("mode='restore' benötigt openml_dataset_id.")
+            if not self.context:
+                raise ValueError("mode='restore' benötigt context.")
+            return
+
         raise ValueError(f"Unbekannter mode: {self.mode}")
+
+    def _validate_restore_requirements(self) -> None:
+        if self.context not in ContextName.ALL:
+            raise ValueError(
+                f"Ungültiger context für restore: {self.context!r}. "
+                f"Erlaubt sind: {sorted(ContextName.ALL)}"
+            )
+
+        if self.metric_cl is None and self.metric_reg is None:
+            raise ValueError("mode='restore' benötigt mindestens metric_cl oder metric_reg.")
 
     def _validate_iterator_requirements(self) -> None:
         if self.iterator == IteratorType.FIXED:
@@ -125,6 +149,7 @@ class RunConfig:
             "seed": self.seed,
             "outer_fold": self.outer_fold,
             "inner_fold": self.inner_fold,
+            "runner_outer_fold": self.runner_outer_fold,
             "openml_task_id": self.openml_task_id,
             "openml_dataset_id": self.openml_dataset_id,
             "tabarena_suite_id": self.tabarena_suite_id,

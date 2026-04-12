@@ -30,6 +30,7 @@ class StartConfig:
     openml_task_id: Optional[int] = None
     openml_dataset_id: Optional[int] = None
     runner_path: Optional[str] = None
+    restore_path: Optional[str] = None
 
 
 @dataclass
@@ -49,6 +50,7 @@ class RunDefaults:
     metric_reg: str = RegressionMetric.RMSE
     qt_avg: str = QTAverage.MACRO
     target_col: Optional[str] = None
+    runner_outer_fold: Optional[int] = None
 
     up_attempts_per_width: int = 5
     sp_attempts_per_width: int = 5
@@ -87,6 +89,7 @@ class AppConfigLoader:
             openml_task_id=cls._parse_optional_int(start_raw.get("openml_task_id")),
             openml_dataset_id=cls._parse_optional_int(start_raw.get("openml_dataset_id")),
             runner_path=cls._parse_optional_str(start_raw.get("runner_path")),
+            restore_path=cls._parse_optional_str(start_raw.get("restore_path"))
         )
 
         run = RunDefaults(
@@ -94,6 +97,7 @@ class AppConfigLoader:
             seed=int(run_raw["seed"]),
             outer_fold=int(run_raw["outer_fold"]),
             inner_fold=int(run_raw["inner_fold"]),
+            runner_outer_fold=int(run_raw.get("runner_outer_fold", -1)),
             iterator=cls._parse_iterator(run_raw["iterator"]),
             pruners=cls._parse_pruners(run_raw.get("pruners", list(PrunerName.ALL))),
             pipeline_order=cls._parse_pipeline_order(run_raw.get("pipeline_order")),

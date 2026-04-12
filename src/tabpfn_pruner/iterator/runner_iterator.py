@@ -1,5 +1,6 @@
 from __future__ import annotations
-from typing import List
+
+from typing import List, Optional
 
 from context.base_context import BaseContext
 from iterator.base_iterator import BaseIterator
@@ -11,9 +12,10 @@ from pruner.pruner_step import PrunerStep
 
 class RunnerIterator(BaseIterator):
     """
-    Rerunn a pruning process with this runner
-    Is started from runner json
+    Rerun a pruning process with this runner.
+    Is started from runner json.
     """
+
     def __init__(
         self,
         *,
@@ -23,27 +25,29 @@ class RunnerIterator(BaseIterator):
         steps: List[PrunerStep],
     ) -> None:
         super().__init__(
-            qt_abs=qt_abs, 
+            qt_abs=qt_abs,
             pruner_factory_registry=pruner_factory_registry,
-            pruner_state_manager=pruner_state_manager)
+            pruner_state_manager=pruner_state_manager,
+        )
         self.steps = steps
 
-    def next(self, ctx: BaseContext):
+    def next(self, ctx: BaseContext) -> Optional[BasePruner]:
         """
-        Start next iterator step
+        Start next iterator step.
         """
         if self.step_index >= len(self.steps):
             self.done = True
             return None
-        
+
         step: PrunerStep = self.steps[self.step_index]
         self.step_index += 1
-        
-        pruner:BasePruner = self._factory.create(step.shortname)
+
+        ctx.reset_working_to_base()
+
+        pruner: BasePruner = self._factory.create(step.shortname)
         pruner.run_from_runner(step=step)
 
-        if pruner.last_state is not None:
-            self._set_state(ctx, pruner.last_state)
+        ctx.commit()
 
         self.last_step = step
         return pruner

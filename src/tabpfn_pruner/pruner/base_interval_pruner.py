@@ -14,12 +14,6 @@ from pruner.pruner_step import IntervalPrunerStep, PrunerStep
 
 
 class BaseIntervalPruner(BasePruner, ABC):
-    """
-    The base class for interval pruners.
-    Stores the start state once and lets the explorer test intervals
-    cumulatively on the current model state.
-    """
-
     def __init__(
         self,
         name: str,
@@ -37,31 +31,17 @@ class BaseIntervalPruner(BasePruner, ABC):
         self.explorer: Optional[Explorer] = None
         self.run_seed: Optional[int] = None
 
-        self._base_state: Optional[dict] = None
-        self._prunable_view: Optional[PrunableView] = None
-
     @abstractmethod
-    def set_prunable_view(self) -> None:
-        raise NotImplementedError
-
-    def clear_prunable_view(self) -> None:
-        self._prunable_view = None
-
-    @abstractmethod
-    def get_num_active(self) -> int:
+    def set_prunable_view(self, model: Any) -> PrunableView:
         raise NotImplementedError
 
     @abstractmethod
-    def apply_interval(self, interval: Interval) -> int:
+    def get_num_active(self, view: PrunableView) -> int:
         raise NotImplementedError
 
-    @staticmethod
-    def _snapshot_module_state(module: Any) -> dict:
-        return copy.deepcopy(module.state_dict())
-
-    def restore_base_state(self) -> None:
-        assert self._backbone is not None and self._base_state is not None
-        self._backbone.load_state_dict(self._base_state)
+    @abstractmethod
+    def apply_interval(self, model: Any, view: PrunableView, interval: Interval) -> int:
+        raise NotImplementedError
 
     def get_pruner_step(self, step_index: int) -> IntervalPrunerStep:
         accepted_intervals: List[Tuple[float, float]] = []
@@ -107,11 +87,8 @@ class BaseIntervalPruner(BasePruner, ABC):
         state: PrunerIntervalState = self.pruner_state
         self.run_seed = int(torch.seed())
 
-        self._backbone = self.ctx.find_backbone()
-        self._base_state = self._snapshot_module_state(self._backbone)
-
-        self.set_prunable_view()
-        num_active = int(self.get_num_active())
+        ref_view = self.set_prunable_view(self.ctx.model)
+        num_active = int(self.get_num_active(ref_view))
 
         if num_active > 0:
             effective_top = min(state.current_num_intervals(), num_active)
@@ -135,15 +112,21 @@ class BaseIntervalPruner(BasePruner, ABC):
                 log_prefix=self.shortname,
             )
 
-        state_dict = self._snapshot_module_state(self._backbone)
-        snap = self.ctx.evaluate_and_snapshot()
-        self._set_last(state=state_dict, snapshot=snap)
+        final_snapshot = None
+        if self.explorer is not None and self.explorer.last_accepted_interval is not None:
+            final_snapshot = self.explorer.last_accepted_interval.snapshot
+        else:
+            self.ctx.current_pruning_state = self.ctx.capture_current_pruning_state(model=self.ctx.model)
+            final_snapshot = self.ctx._measure_snapshot_for_current_working_state()
 
-        self.clear_prunable_view()
+        self._set_last(
+            model=copy.deepcopy(self.ctx.model),
+            pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
+            snapshot=final_snapshot,
+        )
+
         self.ctx = None
         self.qt_abs = None
-        self._backbone = None
-        self._base_state = None
 
         return self
 
@@ -156,67 +139,59 @@ class BaseIntervalPruner(BasePruner, ABC):
 
         self.qt_abs = None
         self.run_seed = int(step.seed)
-        interval_strings = step.intervals
 
-        self._backbone = self.ctx.find_backbone()
-        self._base_state = self._snapshot_module_state(self._backbone)
-
-        self.set_prunable_view()
-
-        base_snap = self.ctx.evaluate_and_snapshot()
-        print(
-            f"[{self.shortname}-RAND-INT/REPLAY] "
-            f"Q0_val={base_snap.Q_val:.4f} | "
-            f"t_val={base_snap.t_infer_val:.3f}s | "
-            f"weights_active_abs={base_snap.weights_active_abs}"
-        )
-
-        num_active = int(self.get_num_active())
-        if num_active <= 0:
-            print(f"[{self.shortname}-RAND-INT/REPLAY] Keine aktiven Einheiten im Ausgangszustand.")
-            self._set_last(state=self._base_state, snapshot=base_snap)
-            self.explorer = None
-
-            self.clear_prunable_view()
-            self.ctx = None
-            self._backbone = None
-            self._base_state = None
-            return self
-
-        parsed = self._parse_interval_strings(interval_strings)
+        parsed = self._parse_interval_strings(step.intervals)
         if not parsed:
-            print(f"[{self.shortname}-RAND-INT/REPLAY] Keine gültigen Intervalle angegeben.")
-            self._set_last(state=self._base_state, snapshot=base_snap)
-            self.explorer = None
+            self.ctx.current_pruning_state = self.ctx.capture_current_pruning_state(model=self.ctx.model)
 
-            self.clear_prunable_view()
-            self.ctx = None
-            self._backbone = None
-            self._base_state = None
+            self._set_last(
+                model=copy.deepcopy(self.ctx.model),
+                pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
+                snapshot=self.ctx._measure_snapshot_for_current_working_state(),
+            )
+            self.explorer = None
             return self
 
         used_intervals: List[Tuple[float, float, int]] = []
+        ref_view = self.set_prunable_view(self.ctx.model)
+        num_active = int(self.get_num_active(ref_view))
+
+        last_snapshot = None
 
         for start_pct, end_pct in parsed:
             interval = Interval(start_pct=float(start_pct), end_pct=float(end_pct))
-            selected = int(self.apply_interval(interval))
-            if selected <= 0:
-                continue
-            used_intervals.append((float(start_pct), float(end_pct), selected))
+            working_before = self.ctx.capture_working_state()
 
-        state_dict = self._snapshot_module_state(self._backbone)
-        snap = self.ctx.evaluate_and_snapshot()
-        self._set_last(state=state_dict, snapshot=snap)
+            def apply_pruning(model: Any, interval_obj: Interval = interval) -> None:
+                view = self.set_prunable_view(model)
+                self.apply_interval(model, view, interval_obj)
+
+            snap = self.ctx.prune(
+                apply_pruning=apply_pruning,
+            )
+
+            if snap is None:
+                self.ctx.restore_working_state(working_before)
+                continue
+
+            last_snapshot = snap
+            used_intervals.append((float(start_pct), float(end_pct), 1))
+
+        self.ctx.current_pruning_state = self.ctx.capture_current_pruning_state(model=self.ctx.model)
+
+        if last_snapshot is None:
+            last_snapshot = self.ctx._measure_snapshot_for_current_working_state()
+
+        self._set_last(
+            model=copy.deepcopy(self.ctx.model),
+            pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
+            snapshot=last_snapshot,
+        )
 
         self._build_replay_explorer(
             num_active=num_active,
             used_intervals=used_intervals,
         )
-
-        self.clear_prunable_view()
-        self.ctx = None
-        self._backbone = None
-        self._base_state = None
 
         return self
 

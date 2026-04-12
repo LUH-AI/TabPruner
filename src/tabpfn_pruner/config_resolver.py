@@ -28,6 +28,7 @@ class ConfigResolver:
             seed=app_cfg.run.seed,
             outer_fold=app_cfg.run.outer_fold,
             inner_fold=app_cfg.run.inner_fold,
+            runner_outer_fold=app_cfg.run.runner_outer_fold,
             mode=mode,
             iterator=app_cfg.run.iterator,
             openml_dataset_id=app_cfg.start.openml_dataset_id,
@@ -52,6 +53,11 @@ class ConfigResolver:
             storage_mode=list(app_cfg.run.storage_mode),
         )
 
+        if mode == RunMode.RESTORE:
+            self._apply_restore_mode(cfg)
+            cfg.validate()
+            return cfg
+
         if mode == RunMode.DATASET:
             self._apply_dataset_mode(cfg)
             cfg.validate()
@@ -68,6 +74,18 @@ class ConfigResolver:
             return cfg
 
         raise ValueError(f"Unbekannter mode: {mode}")
+
+    def _apply_restore_mode(self, cfg: RunConfig) -> None:
+        cfg.tabarena_suite_id = None
+        cfg.openml_task_id = None
+        cfg.runner = None
+        cfg.pipeline_steps = None
+
+        if cfg.openml_dataset_id is None:
+            raise ValueError("mode='restore' benötigt openml_dataset_id.")
+
+        if cfg.context is None:
+            raise ValueError("mode='restore' benötigt context.")
 
     def _apply_dataset_mode(self, cfg: RunConfig) -> None:
         cfg.tabarena_suite_id = None
@@ -127,6 +145,7 @@ class ConfigResolver:
             seed=int(params["seed"]),
             outer_fold=int(params["outer_fold"]),
             inner_fold=int(params["inner_fold"]),
+            runner_outer_fold=int(params["runner_outer_fold"]),
             mode=RunMode.RUNNER,
             iterator=IteratorType.RUNNER,
             openml_dataset_id=self._parse_optional_int(params.get("openml_dataset_id")),

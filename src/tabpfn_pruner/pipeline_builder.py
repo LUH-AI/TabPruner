@@ -1,4 +1,7 @@
 from __future__ import annotations
+from typing import List
+
+import numpy as np
 
 from constants import IteratorType, PrunerName
 from context.base_context import BaseContext
@@ -52,8 +55,10 @@ class PipelineBuilder:
                 max_iterations=cfg.iterations,
             )
         elif cfg.iterator == IteratorType.SEARCH:
+            baseline_output: List[np.ndarray] = ctx.predict_all_inner_val_outputs()
             iterator = SearchIterator(
                 qt_abs=float(qt_abs),
+                baseline_output=baseline_output,
                 pruner_factory_registry=factory,
                 pruner_state_manager=state_manager,
                 candidates=cfg.pruners,

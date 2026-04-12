@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
-from context.base_context import BaseContext, ModelSnapshot
+from context.base_context import ActivePruningState, BaseContext, ModelSnapshot
 from pruner.pruner_state import PrunerState
 from pruner.pruner_step import PrunerStep
 
@@ -29,17 +29,20 @@ class BasePruner(ABC):
 
         self._backbone: Any = None
 
-        self.last_state: Optional[dict] = None
+        self.last_model: Optional[Any] = None
+        self.last_pruning_state: Optional[ActivePruningState] = None
         self.last_snapshot: Optional[ModelSnapshot] = None
         self.pruner_state: PrunerState = None
 
     def _set_last(
         self,
         *,
-        state: Optional[dict],
+        model: Optional[Any] = None,
+        pruning_state: Optional[ActivePruningState] = None,
         snapshot: Optional[ModelSnapshot],
     ) -> None:
-        self.last_state = state
+        self.last_model = model
+        self.last_pruning_state = pruning_state
         self.last_snapshot = snapshot
 
         if snapshot is not None:

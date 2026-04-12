@@ -1,32 +1,25 @@
-from typing import List, Tuple, cast
+from typing import List, Tuple, cast, Any
 
 import torch
 import torch.nn as nn
 
 from constants import PrunerName
-from context.base_context import BaseContext, WeightView
+from context.base_context import BaseContext, WeightView, PrunableView
 from pruner.base_interval_pruner import BaseIntervalPruner
 from pruner.explorer import Interval
 
 
 class UnstructuredIntervalPruner(BaseIntervalPruner):
-    """
-    The unstructured interval pruner prunes intervals of active weights.
-    """
-
     def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
         super().__init__(
             name="UnstructuredIntervalPruner",
             shortname=PrunerName.UP_INT,
             ctx=ctx,
-            qt_abs=qt_abs
+            qt_abs=qt_abs,
         )
 
     @staticmethod
     def _interval_to_slice(num_active: int, start_pct: float, end_pct: float) -> Tuple[int, int]:
-        """
-        Convert an interval in percent into a slice on the active weight list.
-        """
         k_start = int(num_active * (start_pct / 100.0))
         k_end = int(num_active * (end_pct / 100.0))
 
@@ -35,31 +28,20 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
 
         return k_start, k_end
 
-    def set_prunable_view(self) -> None:
-        """
-        Build one fixed weight view for the current root iteration.
-        """
+    def set_prunable_view(self, model: Any) -> PrunableView:
         assert self.run_seed is not None
-        self._prunable_view = self.ctx.get_active_weights(seed=int(self.run_seed))
+        return self.ctx.get_active_weights(model=model, seed=int(self.run_seed))
 
-    def get_num_active(self) -> int:
-        """
-        Returns the number of currently active prunable weights
-        in the fixed view of this root iteration.
-        """
-        weights = cast(WeightView, self._prunable_view)
-        return int(weights.active_indices.numel())
+    def get_num_active(self, view: PrunableView) -> int:
+        weight_view = cast(WeightView, view)
+        return int(weight_view.active_indices.numel())
 
-    def apply_interval(self, interval: Interval) -> int:
-        """
-        Applies one interval on the fixed active weight view of this root iteration.
-        The model state changes cumulatively, but the view stays fixed.
-        """
-        weights = cast(WeightView, self._prunable_view)
+    def apply_interval(self, model: Any, view: PrunableView, interval: Interval) -> int:
+        weight_view = cast(WeightView, view)
 
-        active_indices = weights.active_indices
-        params_to_prune = weights.params_to_prune
-        numels_per_param = weights.numels_per_param
+        active_indices = weight_view.active_indices
+        params_to_prune = weight_view.params_to_prune
+        numels_per_param = weight_view.numels_per_param
 
         if active_indices is None or active_indices.numel() == 0:
             return 0

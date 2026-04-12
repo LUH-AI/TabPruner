@@ -14,9 +14,10 @@ class FixedStepsIterator(BaseIterator):
     """
     This iterator is repeatedly conducting the same pruner until no further pruning is possible.
     After that, the next pruner starts in the list.
-    This repeats unti no pruner of the list can prune anymore.
-    This list can cycle
+    This repeats until no pruner of the list can prune anymore.
+    This list can cycle.
     """
+
     def __init__(
         self,
         *,
@@ -44,14 +45,12 @@ class FixedStepsIterator(BaseIterator):
         if (not self.cycle) or (not self._cycle_changed):
             self.done = True
             return False
+
         self._order_idx = 0
         self._cycle_changed = False
         return True
 
     def next(self, ctx: BaseContext) -> Optional[BasePruner]:
-        """
-        Start the pruning process
-        """
         if self.done or not self.order:
             self.done = True
             return None
@@ -60,8 +59,6 @@ class FixedStepsIterator(BaseIterator):
             self.done = True
             return None
 
-        backbone = ctx.find_backbone()
-
         while True:
             if self._order_idx >= len(self.order):
                 if not self._restart_or_finish_cycle():
@@ -69,35 +66,37 @@ class FixedStepsIterator(BaseIterator):
 
             short = self.order[self._order_idx]
 
-            base_state = ctx.snapshot_state_dict()
-            base_nz = ctx.get_current_weights_active_abs()
+            ctx.reset_working_to_base()
+            base_nz = int(ctx.get_current_weights_active_abs())
 
             pruner: BasePruner = self._factory.create(short)
             pruner.pruner_state = self.pruner_state_manager.get_state(pruner.shortname)
             pruner.run()
 
-            snap: ModelSnapshot = pruner.last_snapshot
+            snap: Optional[ModelSnapshot] = pruner.last_snapshot
 
-            # Pruning didnt work out, so skip
-            if pruner.last_state is None or snap is None:
-                backbone.load_state_dict(base_state)
+            if pruner.last_model is None or snap is None:
                 self._order_idx += 1
                 continue
 
             cand_nz = int(snap.weights_active_abs)
 
-            # Pruner not good enough OR nothing was pruned, so skip
-            if not ctx.satisfy_qt(snap.Q_val, self.qt_abs) or cand_nz >= base_nz:
-                backbone.load_state_dict(base_state)
+            if not ctx.satisfy_qt(float(snap.Q_val), self.qt_abs):
                 self._order_idx += 1
                 continue
 
-            # accept
-            backbone.load_state_dict(pruner.last_state)
+            if cand_nz >= base_nz:
+                self._order_idx += 1
+                continue
+
+            ctx.commit()
             self._cycle_changed = True
 
             self.step_index += 1
-            self.last_step = PrunerStep(step_index=self.step_index, shortname=pruner.shortname)
+            self.last_step = PrunerStep(
+                step_index=self.step_index,
+                shortname=pruner.shortname,
+            )
 
             if self.max_iterations is not None and self.step_index >= self.max_iterations:
                 self.done = True

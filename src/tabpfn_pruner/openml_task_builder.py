@@ -1,10 +1,10 @@
+# openml_task_builder.py
 from __future__ import annotations
 
 import pickle
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import numpy as np
 import openml
 from openml.study.study import OpenMLBenchmarkSuite
 
@@ -16,7 +16,7 @@ from paths import project_path
 class OpenMLTaskBuilder:
     def get_task_ids_from_suite(self, suite_id: int) -> List[int]:
         suite = self._load_suite(int(suite_id))
-        return [363621] #[363621, 363629]
+        return [363621] #[363621, 363629] Reg: 363625
         return [int(task_id) for task_id in suite.tasks]
 
     def build_task(self, openml_task_id: int) -> OpenMLTask:
@@ -26,10 +26,29 @@ class OpenMLTaskBuilder:
         cache_key = str(task_id)
 
         if cache_key in cache:
-            return self._task_from_dict(cache[cache_key])
+            data = cache[cache_key]
+            return OpenMLTask(
+                openml_task_id=int(data["openml_task_id"]),
+                openml_dataset_id=int(data["openml_dataset_id"]),
+                openml_dataset_name=str(data["openml_dataset_name"]),
+                target_col=str(data["target_col"]),
+                dataset_type=int(data["dataset_type"]),
+                num_classes=int(data["num_classes"]) if data.get("num_classes") is not None else None,
+                metric_cl=data.get("metric_cl"),
+                metric_reg=data.get("metric_reg"),
+            )
 
         openml_task = self._build_task_from_openml(task_id)
-        cache[cache_key] = self._task_to_dict(openml_task)
+        cache[cache_key] = {
+                "openml_task_id": int(openml_task.openml_task_id),
+                "openml_dataset_id": int(openml_task.openml_dataset_id),
+                "openml_dataset_name": str(openml_task.openml_dataset_name),
+                "target_col": str(openml_task.target_col),
+                "dataset_type": int(openml_task.dataset_type),
+                "num_classes": openml_task.num_classes,
+                "metric_cl": openml_task.metric_cl,
+                "metric_reg": openml_task.metric_reg,
+            }
         self._save_tasks_cache(cache)
         return openml_task
 
@@ -58,16 +77,6 @@ class OpenMLTaskBuilder:
         dataset_type = self._infer_dataset_type(task)
         num_classes = self._extract_num_classes(dataset, dataset_type)
 
-        repeats, outer_folds, samples = task.get_split_dimensions()
-        if repeats < 1 or outer_folds < 1 or samples < 1:
-            raise ValueError(f"Task {task_id} hat keine gültigen Split-Dimensionen.")
-
-        train_indices, test_indices = task.get_train_test_split_indices(
-            repeat=0,
-            outer_fold=0,
-            sample=0,
-        )
-
         metric_cl = None
         metric_reg = None
 
@@ -90,8 +99,6 @@ class OpenMLTaskBuilder:
             num_classes=num_classes,
             metric_cl=metric_cl,
             metric_reg=metric_reg,
-            train_indices=np.asarray(train_indices, dtype=int),
-            test_indices=np.asarray(test_indices, dtype=int),
         )
 
     @staticmethod
@@ -146,36 +153,6 @@ class OpenMLTaskBuilder:
         return int(float(value))
 
     @staticmethod
-    def _task_from_dict(data: Dict[str, Any]) -> OpenMLTask:
-        return OpenMLTask(
-            openml_task_id=int(data["openml_task_id"]),
-            openml_dataset_id=int(data["openml_dataset_id"]),
-            openml_dataset_name=str(data["openml_dataset_name"]),
-            target_col=str(data["target_col"]),
-            dataset_type=int(data["dataset_type"]),
-            num_classes=int(data["num_classes"]) if data.get("num_classes") is not None else None,
-            metric_cl=data.get("metric_cl"),
-            metric_reg=data.get("metric_reg"),
-            train_indices=np.asarray(data["train_indices"], dtype=int),
-            test_indices=np.asarray(data["test_indices"], dtype=int),
-        )
-
-    @staticmethod
-    def _task_to_dict(task: OpenMLTask) -> Dict[str, Any]:
-        return {
-            "openml_task_id": int(task.openml_task_id),
-            "openml_dataset_id": int(task.openml_dataset_id),
-            "openml_dataset_name": str(task.openml_dataset_name),
-            "target_col": str(task.target_col),
-            "dataset_type": int(task.dataset_type),
-            "num_classes": task.num_classes,
-            "metric_cl": task.metric_cl,
-            "metric_reg": task.metric_reg,
-            "train_indices": task.train_indices.tolist(),
-            "test_indices": task.test_indices.tolist(),
-        }
-
-    @staticmethod
     def _suite_cache_path(suite_id: int) -> Path:
         return project_path("openml", "suites", f"suite_id_{int(suite_id)}.pkl")
 
@@ -195,7 +172,9 @@ class OpenMLTaskBuilder:
             data = json.load(f)
 
         if not isinstance(data, dict):
-            raise ValueError(f"Ungültiges Format in tasks.json: erwartet Dict, bekam {type(data).__name__}")
+            raise ValueError(
+                f"Ungültiges Format in tasks.json: erwartet Dict, bekam {type(data).__name__}"
+            )
 
         return data
 

@@ -91,12 +91,14 @@ class RunMode:
     TASK: str = "task"
     DATASET: str = "dataset"
     RUNNER: str = "runner"
+    RESTORE: str = "restore"
 
     ALL: Set[str] = {
         TABARENA,
         TASK,
         DATASET,
         RUNNER,
+        RESTORE
     }
 
 

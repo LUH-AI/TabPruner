@@ -18,8 +18,6 @@ class OpenMLTask:
     num_classes: Optional[int] = None
     metric_cl: Optional[str] = None
     metric_reg: Optional[str] = None
-    train_indices: Optional[np.ndarray] = None
-    test_indices: Optional[np.ndarray] = None
     
     def print(self) -> None:
         def short(arr, n=5):
@@ -37,6 +35,4 @@ class OpenMLTask:
             f"  num_classes: {self.num_classes}\n"
             f"  metric_cl: {self.metric_cl}\n"
             f"  metric_reg: {self.metric_reg}\n"
-            f"  train_indices: {short(self.train_indices)}\n"
-            f"  test_indices: {short(self.test_indices)}"
         )

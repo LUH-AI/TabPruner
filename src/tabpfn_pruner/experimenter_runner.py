@@ -86,6 +86,15 @@ class ExperimenterRunner:
 
         return False
 
+    def _was_any_pipeline_canceled_by_time(self) -> int:
+        if self.run_executer is None:
+            return 0
+
+        if not self.run_executer.pipelines:
+            return 0
+
+        return int(any(pipeline.canceled_by_time for _, pipeline in self.run_executer.pipelines))
+
     def _save_skipped_results(self) -> None:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
@@ -113,14 +122,21 @@ class ExperimenterRunner:
             "final_infer_time_test_s": None,
             "final_iterations_done": 0,
             "final_skipped": 1,
+            "final_canceled_by_time": 0,
         })
 
     def _save_run_results(self) -> None:
         if self.cfg is None or self.run_executer is None:
             raise ValueError("Run wurde noch nicht ausgeführt.")
+        if not self.run_executer.pipelines:
+            raise ValueError("Es wurden keine Pipelines ausgeführt.")
 
-        final_snap = self.run_executer.pipeline.final_snap
-        iterations_done = len(self.run_executer.pipeline.steps)
+        _, last_pipeline = self.run_executer.pipelines[-1]
+        if last_pipeline.final_snap is None:
+            raise ValueError("final_snap ist None.")
+
+        final_snap = last_pipeline.final_snap
+        iterations_done = len(last_pipeline.steps)
 
         self.result_processor.process_results({
             "final_mode": self.cfg.mode,
@@ -135,53 +151,48 @@ class ExperimenterRunner:
             "final_infer_time_test_s": final_snap.t_infer_test,
             "final_iterations_done": iterations_done,
             "final_skipped": 0,
+            "final_canceled_by_time": self._was_any_pipeline_canceled_by_time(),
         })
 
     def _save_checkpoints_in_db(self) -> None:
         if self.cfg is None or self.run_executer is None:
             raise ValueError("Run wurde noch nicht ausgeführt.")
 
-        pipeline = self.run_executer.pipeline
-        io = self.run_executer.io
+        for outer_idx, pipeline in self.run_executer.pipelines:
+            global_step = 0
+            global_step = self._save_baseline_checkpoint_in_db(
+                pipeline=pipeline,
+                global_step=global_step,
+                outer_idx=outer_idx,
+            )
 
-        global_step = 0
-        global_step = self._save_baseline_checkpoint_in_db(
-            io=io,
-            pipeline=pipeline,
-            global_step=global_step,
-        )
+            for pruner in pipeline.steps:
+                if isinstance(pruner, TransformerBlockPruner):
+                    global_step = self._save_tbp_checkpoints_in_db(
+                        pipeline=pipeline,
+                        pruner=pruner,
+                        global_step=global_step,
+                        outer_fold_idx=outer_idx,
+                    )
+                    continue
 
-        for pruner in pipeline.steps:
-            if isinstance(pruner, TransformerBlockPruner):
-                global_step = self._save_tbp_checkpoints_in_db(
-                    io=io,
+                global_step = self._save_pruner_checkpoint_in_db(
+                    pipeline=pipeline,
                     pruner=pruner,
                     global_step=global_step,
+                    outer_fold_idx=outer_idx,
                 )
-                continue
-
-            global_step = self._save_pruner_checkpoint_in_db(
-                io=io,
-                pruner=pruner,
-                global_step=global_step,
-            )
 
     def _save_baseline_checkpoint_in_db(
         self,
-        io: RunIO,
         pipeline: PrunerPipeline,
         global_step: int,
+        outer_idx: int,
     ) -> int:
-        if self.cfg is None:
-            raise ValueError("cfg ist nicht gesetzt.")
+        if pipeline.base_snap is None:
+            raise ValueError("pipeline.base_snap ist None.")
 
         base_snapshot: ModelSnapshot = pipeline.base_snap
-        cp_name = f"checkpoint{global_step:03d}_BASE_{io.timestamp}"
-        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
-            state=pipeline.base_state,
-            checkpoint_name=cp_name,
-            cfg=self.cfg,
-        )
 
         self.result_processor.process_logs({
             "pipeline_steps": {
@@ -197,14 +208,16 @@ class ExperimenterRunner:
                 "Q_val": base_snapshot.Q_val,
                 "t_infer_test": base_snapshot.t_infer_test,
                 "Q_test": base_snapshot.Q_test,
-                "memory_bytes_raw": bytes_raw,
-                "memory_bytes_sparsity": bytes_sparsity,
-                "memory_bytes_raw_zip": bytes_raw_zip,
-                "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                "memory_bytes_raw": base_snapshot.bytes_raw,
+                "memory_bytes_sparsity": base_snapshot.bytes_sparsity,
+                "memory_bytes_raw_zip": base_snapshot.bytes_raw_zip,
+                "memory_bytes_sparsity_zip": base_snapshot.bytes_sparsity_zip,
                 "ram_val_before_bytes": base_snapshot.ram_val_before_bytes,
                 "ram_val_peak_bytes": base_snapshot.ram_val_peak_bytes,
                 "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
                 "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
+                "outer_fold_idx": outer_idx,
+                "canceled_by_time": int(pipeline.canceled_by_time),
                 "meta": "",
             }
         })
@@ -213,22 +226,18 @@ class ExperimenterRunner:
 
     def _save_pruner_checkpoint_in_db(
         self,
-        io: RunIO,
+        pipeline: PrunerPipeline,
         pruner: BasePruner,
         global_step: int,
+        outer_fold_idx: Optional[int],
     ) -> int:
-        if self.cfg is None:
-            raise ValueError("cfg ist nicht gesetzt.")
+        if pruner.last_snapshot is None:
+            return global_step
 
         snap = pruner.last_snapshot
         pruner_step: PrunerStep = pruner.get_pruner_step(step_index=global_step)
 
-        cp_name = f"checkpoint{global_step:03d}_{pruner.shortname}_{io.timestamp}"
-        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
-            state=pruner.last_state,
-            checkpoint_name=cp_name,
-            cfg=self.cfg,
-        )
+        meta = asdict(pruner_step)
 
         self.result_processor.process_logs({
             "pipeline_steps": {
@@ -244,15 +253,17 @@ class ExperimenterRunner:
                 "Q_val": snap.Q_val,
                 "t_infer_test": snap.t_infer_test,
                 "Q_test": snap.Q_test,
-                "memory_bytes_raw": bytes_raw,
-                "memory_bytes_sparsity": bytes_sparsity,
-                "memory_bytes_raw_zip": bytes_raw_zip,
-                "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                "memory_bytes_raw": snap.bytes_raw,
+                "memory_bytes_sparsity": snap.bytes_sparsity,
+                "memory_bytes_raw_zip": snap.bytes_raw_zip,
+                "memory_bytes_sparsity_zip": snap.bytes_sparsity_zip,
                 "ram_val_before_bytes": snap.ram_val_before_bytes,
                 "ram_val_peak_bytes": snap.ram_val_peak_bytes,
                 "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
                 "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
-                "meta": json.dumps(asdict(pruner_step)),
+                "outer_fold_idx": outer_fold_idx,
+                "canceled_by_time": int(pipeline.canceled_by_time),
+                "meta": json.dumps(meta),
             }
         })
 
@@ -260,24 +271,16 @@ class ExperimenterRunner:
 
     def _save_tbp_checkpoints_in_db(
         self,
-        io: RunIO,
+        pipeline: PrunerPipeline,
         pruner: TransformerBlockPruner,
         global_step: int,
+        outer_fold_idx: Optional[int],
     ) -> int:
-        if self.cfg is None:
-            raise ValueError("cfg ist nicht gesetzt.")
-
         for block in pruner.blocks:
             if not block.success or block.snapshot is None:
                 continue
 
             snap = block.snapshot
-            cp_name = f"checkpoint{global_step:03d}_{pruner.shortname}_block{block.block_idx}_{io.timestamp}"
-            bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = io.save_checkpoint(
-                state=block.state,
-                checkpoint_name=cp_name,
-                cfg=self.cfg,
-            )
 
             self.result_processor.process_logs({
                 "pipeline_steps": {
@@ -293,15 +296,19 @@ class ExperimenterRunner:
                     "Q_val": snap.Q_val,
                     "t_infer_test": snap.t_infer_test,
                     "Q_test": snap.Q_test,
-                    "memory_bytes_raw": bytes_raw,
-                    "memory_bytes_sparsity": bytes_sparsity,
-                    "memory_bytes_raw_zip": bytes_raw_zip,
-                    "memory_bytes_sparsity_zip": bytes_sparsity_zip,
+                    "memory_bytes_raw": snap.bytes_raw,
+                    "memory_bytes_sparsity": snap.bytes_sparsity,
+                    "memory_bytes_raw_zip": snap.bytes_raw_zip,
+                    "memory_bytes_sparsity_zip": snap.bytes_sparsity_zip,
                     "ram_val_before_bytes": snap.ram_val_before_bytes,
                     "ram_val_peak_bytes": snap.ram_val_peak_bytes,
                     "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
                     "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
-                    "meta": json.dumps({"block_idx": block.block_idx}),
+                    "outer_fold_idx": outer_fold_idx,
+                    "canceled_by_time": int(pipeline.canceled_by_time),
+                    "meta": json.dumps({
+                        "block_idx": block.block_idx
+                    }),
                 }
             })
 

@@ -35,17 +35,19 @@ execution:
   backend: py_experimenter  # local | py_experimenter
 
 start:
-  mode: tabarena  # dataset | task | tabarena | runner
+  mode: tabarena  # dataset | task | tabarena | runner | restore
   tabarena_suite_id: 457  # Required for mode=tabarena; TabArena Suite v1: 457
   openml_task_id: 363629  # Required for mode=task or mode=tabarena with backend local
   openml_dataset_id: 46913  # Required for mode=dataset with backend local
-  runner_path: 'c:\Users\Merlin\Documents\Uni\Bacheloararbeit\dev\BSc_MerlinRoechert_TabPruner\artifacts\runs\run_2026-04-07-01-45-59-190994_e98e6946\runner_config_2026-04-07-01-45-59-190994.json'  # Required for mode=runner
+  runner_path: ''  # Required for mode=runner
+  restore_path: ''  # Required for mode=restore
 
 run:
   qt_pct: 5.0
   seed: 0
   outer_fold: 3
   inner_fold: 8
+  runner_outer_fold: -1
 
   iterator: search  # search | fixed | runner
   pruners: [UP-INT, SP-INT]  # UP-INT | SP-INT
@@ -64,5 +66,5 @@ run:
   explorer_max_depth: 2
 
   debug_print: true
-  context: TabPFN2_5  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
-  storage_mode: null  # normal | zipped; [normal, zipped]
+  context: TabPFN2_6  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
+  storage_mode: null  # normal | zipped; [normal, zipped] | null

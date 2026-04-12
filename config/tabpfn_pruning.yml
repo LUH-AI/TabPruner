@@ -14,6 +14,7 @@ PY_EXPERIMENTER:
         outer_fold: {type: INT, values: [3] }
         inner_fold: {type: INT, values: [8] }
 
+        context: { type: VARCHAR(20), values: ["TabPFN2_6"]}
         openml_task_id: {type: INT, values: [363629] }
         openml_dataset_id: { type: INT, values: [15] }
         target_col: { type: VARCHAR(200), values: [null] }
@@ -23,15 +24,12 @@ PY_EXPERIMENTER:
         qt_pct: { type: DOUBLE, values: [10.0] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
 
-        pipeline_order: { type: VARCHAR(50), values: ["sp-int,up-int"] }
-
-        iterations: { type: INT, values: [2] }
-        pruners: { type: VARCHAR(50), values: ["sp-int"] }
-
-        iterator: { type: VARCHAR(20), values: ["search"] }
         prepruner: { type: VARCHAR(20), values: ["TBP"] }
-        context: { type: VARCHAR(20), values: ["TabPFN2_6"]}
-
+        pipeline_order: { type: VARCHAR(50), values: ["sp-int,up-int"] }
+        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_"] }
+        iterator: { type: VARCHAR(20), values: ["fixed"] }
+        iterations: { type: INT, values: [50] }
+        
         explorer_min_intervals: { type: INT, values: [3] }
         explorer_max_depth: { type: INT, values: [2] }
 
@@ -54,6 +52,7 @@ PY_EXPERIMENTER:
         final_infer_time_test_s: DOUBLE
         final_iterations_done: INT
         final_skipped: INT
+        final_canceled_by_time: INT
 
     logtables:
       pipeline_steps:
@@ -82,5 +81,8 @@ PY_EXPERIMENTER:
 
           vram_alloc_val_before_bytes: BIGINT
           vram_alloc_val_peak_bytes: BIGINT
+
+          outer_fold_idx: INT
+          canceled_by_time: INT
 
           meta: TEXT

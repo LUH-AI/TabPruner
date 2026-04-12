@@ -1,9 +1,10 @@
+# tabpfn_context_2_5.py
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
 import re
-from typing import List, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -12,7 +13,15 @@ import torch.nn as nn
 from tabpfn import TabPFNClassifier, TabPFNRegressor
 
 from constants import ContextName
-from context.base_context import BaseContext, StructView, TransformerBlockView, WeightView
+from context.base_context import (
+    ActiveMLPState,
+    ActivePruningState,
+    ActiveTransformerBlockState,
+    BaseContext,
+    StructView,
+    TransformerBlockView,
+    WeightView,
+)
 from pruner.passthrough_bock import BasePassthroughBlock, PassthroughBlockTabPFN
 
 
@@ -22,124 +31,275 @@ class TabPFNContext_2_5(BaseContext):
     def context_name(self) -> str:
         return ContextName.TABPFN2_5
 
-    def predict_for_quality(self, X: pd.DataFrame) -> np.ndarray:
-        if isinstance(self.model, TabPFNClassifier):
-            return self.model.predict_proba(X)
+    def load_state_dict(self, state: dict, model: Optional[Any] = None) -> None:
+        self.find_backbone(model=model).load_state_dict(copy.deepcopy(state))
 
-        if isinstance(self.model, TabPFNRegressor):
-            return self.model.predict(X)
+    def predict_for_quality(self, model: Any, X: pd.DataFrame) -> np.ndarray:
+        if isinstance(model, TabPFNClassifier):
+            return np.asarray(model.predict_proba(X))
+
+        if isinstance(model, TabPFNRegressor):
+            return np.asarray(model.predict(X))
+
+        raise RuntimeError("Kein unterstütztes TabPFN-Modell gefunden.")
+
+    def find_backbone(self, model: Optional[Any] = None) -> nn.Module:
+        active_model = self.model if model is None else model
+
+        try:
+            backbone = active_model.model_
+        except Exception as e:
+            raise RuntimeError(
+                "Kein initialisiertes PyTorch-Backbone im Modell gefunden."
+            ) from e
+
+        if isinstance(backbone, nn.Module):
+            return backbone
 
         raise RuntimeError("Kein PyTorch-Backbone im Modell gefunden.")
 
-    def find_backbone(self) -> nn.Module:
-        m = getattr(self.model, "model_", None)
-        if isinstance(m, nn.Module):
-            return m
+    def has_initialized_backbone(self, model: Optional[Any] = None) -> bool:
+        active_model = self.model if model is None else model
 
-        for attr in dir(self.model):
-            m = getattr(self.model, attr, None)
-            if isinstance(m, nn.Module):
-                return m
+        try:
+            backbone = active_model.model_
+        except Exception:
+            return False
 
-        raise RuntimeError("Kein PyTorch-Backbone im Klassifikator gefunden.")
+        return isinstance(backbone, nn.Module)
 
-    def snapshot_state_dict(self) -> dict:
-        return copy.deepcopy(self.find_backbone().state_dict())
+    def snapshot_state_dict(self, model: Optional[Any] = None) -> dict:
+        return copy.deepcopy(self.find_backbone(model=model).state_dict())
 
-    def _count_active_outputs(self, m: nn.Linear) -> int:
-        W = m.weight
-        mask = getattr(m, "weight_mask", None)
+    def _get_module_by_path(self, path: str, model: Optional[Any] = None) -> nn.Module:
+        module: nn.Module = self.find_backbone(model=model)
+        if not path:
+            return module
 
-        if mask is not None:
-            M = mask
-        else:
-            M = (W != 0)
+        for part in path.split("."):
+            if isinstance(module, (nn.ModuleList, nn.Sequential)) and part.isdigit():
+                module = module[int(part)]
+            else:
+                module = getattr(module, part)
 
-        row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
+        return module
 
-        b = getattr(m, "bias", None)
-        if isinstance(b, torch.Tensor):
-            row_active = row_active | (b != 0)
+    def _get_parent_and_name(
+        self,
+        path: str,
+        model: Optional[Any] = None,
+    ) -> Tuple[nn.Module, str]:
+        parts = path.split(".")
+        if not parts:
+            raise RuntimeError("Leerer Pfad ist ungültig.")
+
+        parent_path = ".".join(parts[:-1])
+        name = parts[-1]
+
+        parent = (
+            self.find_backbone(model=model)
+            if parent_path == ""
+            else self._get_module_by_path(parent_path, model=model)
+        )
+        return parent, name
+
+    def _iter_prunable_linear_named_modules(
+        self,
+        model: Optional[Any] = None,
+    ) -> List[Tuple[str, nn.Linear]]:
+        modules: List[Tuple[str, nn.Linear]] = []
+
+        for name, module in self.find_backbone(model=model).named_modules():
+            if not isinstance(module, nn.Linear):
+                continue
+            if not re.fullmatch(
+                r"transformer_encoder\.layers\.\d+\.mlp\.(linear1|linear2)", name
+            ):
+                continue
+            if not hasattr(module, "weight") or not isinstance(module.weight, torch.Tensor):
+                continue
+            modules.append((name, module))
+
+        return modules
+
+    def iter_prunable_linear_modules(self, model: Optional[Any] = None) -> List[nn.Linear]:
+        return [module for _, module in self._iter_prunable_linear_named_modules(model=model)]
+
+    def iter_all_linear_modules(self, model: Optional[Any] = None) -> List[nn.Linear]:
+        modules: List[nn.Linear] = []
+        for _, module in self.find_backbone(model=model).named_modules():
+            if isinstance(module, nn.Linear) and hasattr(module, "weight") and isinstance(module.weight, torch.Tensor):
+                modules.append(module)
+        return modules
+
+    def capture_current_pruning_state(
+        self,
+        model: Optional[Any] = None,
+    ) -> ActivePruningState:
+        _, _, layers = self._get_layers_container(model=model)
+
+        state_blocks: List[ActiveTransformerBlockState] = []
+
+        for block_idx, block in enumerate(layers):
+            block_path = f"transformer_encoder.layers.{block_idx}"
+
+            block_state = ActiveTransformerBlockState(
+                path=block_path,
+                removed=isinstance(block, BasePassthroughBlock),
+                mlps=[],
+            )
+
+            if not block_state.removed:
+                for linear_name in ("linear1", "linear2"):
+                    mlp_path = f"{block_path}.mlp.{linear_name}"
+                    mlp_module = self._get_module_by_path(mlp_path, model=model)
+
+                    if not isinstance(mlp_module, nn.Linear):
+                        raise RuntimeError(f"{mlp_path} ist kein nn.Linear.")
+
+                    with torch.no_grad():
+                        mask = (mlp_module.weight != 0).to(
+                            dtype=mlp_module.weight.dtype
+                        ).detach().cpu().clone()
+
+                    block_state.mlps.append(
+                        ActiveMLPState(
+                            path=mlp_path,
+                            mask=mask,
+                        )
+                    )
+
+            state_blocks.append(block_state)
+
+        return ActivePruningState(blocks=state_blocks)
+
+    def run_fast_pruning(
+        self,
+        pruning_state: Optional[ActivePruningState] = None,
+        model: Optional[Any] = None,
+    ) -> None:
+        state = pruning_state if pruning_state is not None else self.current_pruning_state
+        if state is None:
+            return
+
+        for block_state in state.blocks:
+            parent, name = self._get_parent_and_name(block_state.path, model=model)
+
+            if block_state.removed:
+                current_block = self._get_module_by_path(block_state.path, model=model)
+                passthrough = self.get_passthrough_block(template=current_block)
+
+                if isinstance(parent, (nn.ModuleList, nn.Sequential)) and name.isdigit():
+                    parent[int(name)] = passthrough
+                else:
+                    setattr(parent, name, passthrough)
+                continue
+
+            for mlp_state in block_state.mlps:
+                mlp_module = self._get_module_by_path(mlp_state.path, model=model)
+
+                if not isinstance(mlp_module, nn.Linear):
+                    raise RuntimeError(f"{mlp_state.path} ist kein nn.Linear.")
+
+                with torch.no_grad():
+                    mask = mlp_state.mask.to(
+                        device=mlp_module.weight.device,
+                        dtype=mlp_module.weight.dtype,
+                    )
+                    mlp_module.weight.mul_(mask)
+
+                    if mlp_module.bias is not None:
+                        row_active = (mask != 0).any(dim=1).to(dtype=mlp_module.bias.dtype)
+                        mlp_module.bias.mul_(row_active.to(device=mlp_module.bias.device))
+
+    def _get_layers_container(
+        self,
+        model: Optional[Any] = None,
+    ) -> Tuple[nn.Module, nn.Module, nn.ModuleList]:
+        backbone = self.find_backbone(model=model)
+        transformer_encoder = getattr(backbone, "transformer_encoder", None)
+        if not isinstance(transformer_encoder, nn.Module):
+            raise RuntimeError("Kein transformer_encoder im Backbone gefunden.")
+
+        layers = getattr(transformer_encoder, "layers", None)
+        if not isinstance(layers, nn.ModuleList):
+            raise RuntimeError("Kein gültiger layers-Container gefunden.")
+
+        return backbone, transformer_encoder, layers
+
+    def _count_active_outputs(self, module: nn.Linear) -> int:
+        weight = module.weight
+        mask = getattr(module, "weight_mask", None)
+        active_mask = mask if mask is not None else (weight != 0)
+
+        row_active = (active_mask.view(weight.size(0), -1).sum(dim=1) > 0)
+
+        bias = getattr(module, "bias", None)
+        if isinstance(bias, torch.Tensor):
+            row_active = row_active | (bias != 0)
 
         return int(row_active.sum().item())
 
-    def iter_all_linear_modules(self) -> List[nn.Linear]:
-        mods: List[nn.Linear] = []
-        for _, m in self.find_backbone().named_modules():
-            if isinstance(m, nn.Linear) and hasattr(m, "weight") and isinstance(m.weight, torch.Tensor):
-                mods.append(m)
-        return mods
-
-    def iter_prunable_linear_modules(self) -> List[nn.Linear]:
-        mods: List[nn.Linear] = []
-        for name, m in self.find_backbone().named_modules():
-            if not isinstance(m, nn.Linear):
-                continue
-            if not name.startswith("transformer_encoder.layers."):
-                continue
-            if ".mlp." not in name:
-                continue
-            if hasattr(m, "weight") and isinstance(m.weight, torch.Tensor):
-                mods.append(m)
-        return mods
-
-    def get_current_weights_abs(self) -> int:
+    def get_current_weights_abs(self, model: Optional[Any] = None) -> int:
         total = 0
-        for p in self.find_backbone().parameters():
-            if p is None:
-                continue
-            total += p.numel()
+        for param in self.find_backbone(model=model).parameters():
+            if param is not None:
+                total += param.numel()
         return int(total)
 
-    def get_current_weights_prunable(self) -> int:
+    def get_current_weights_prunable(self, model: Optional[Any] = None) -> int:
         total = 0
         with torch.no_grad():
-            for m in self.iter_prunable_linear_modules():
-                total += int((m.weight != 0).sum().item())
+            for module in self.iter_prunable_linear_modules(model=model):
+                total += int((module.weight != 0).sum().item())
         return int(total)
 
-    def get_current_structures_abs(self) -> int:
+    def get_current_structures_abs(self, model: Optional[Any] = None) -> int:
         total = 0
-        for m in self.iter_prunable_linear_modules():
-            total += int(m.weight.size(0))
+        for module in self.iter_prunable_linear_modules(model=model):
+            total += int(module.weight.size(0))
         return int(total)
 
-    def get_current_structures_prunable(self) -> int:
-        total = 0
-        with torch.no_grad():
-            for m in self.iter_prunable_linear_modules():
-                total += self._count_active_outputs(m)
-        return int(total)
-
-    def get_current_weights_active_abs(self) -> int:
+    def get_current_structures_prunable(self, model: Optional[Any] = None) -> int:
         total = 0
         with torch.no_grad():
-            for p in self.find_backbone().parameters():
-                if p is None:
-                    continue
-                total += int((p != 0).sum().item())
+            for module in self.iter_prunable_linear_modules(model=model):
+                total += self._count_active_outputs(module)
         return int(total)
 
-    def get_current_structures_active_abs(self) -> int:
+    def get_current_weights_active_abs(self, model: Optional[Any] = None) -> int:
         total = 0
         with torch.no_grad():
-            for m in self.iter_all_linear_modules():
-                total += self._count_active_outputs(m)
+            for param in self.find_backbone(model=model).parameters():
+                if param is not None:
+                    total += int((param != 0).sum().item())
         return int(total)
 
-    def get_active_weights(self, seed: int) -> WeightView:
+    def get_current_structures_active_abs(self, model: Optional[Any] = None) -> int:
+        total = 0
+        with torch.no_grad():
+            for module in self.iter_all_linear_modules(model=model):
+                total += self._count_active_outputs(module)
+        return int(total)
+
+    def get_active_weights(
+        self,
+        *,
+        seed: Optional[int] = None,
+        model: Optional[Any] = None,
+    ) -> WeightView:
         params_to_prune: List[Tuple[nn.Module, str]] = []
         numels_per_param: List[int] = []
 
         total_elems = 0
-        for m in self.iter_prunable_linear_modules():
-            weight = getattr(m, "weight", None)
+        for module in self.iter_prunable_linear_modules(model=model):
+            weight = getattr(module, "weight", None)
             if not isinstance(weight, torch.Tensor):
                 continue
             if weight.dim() <= 1:
                 continue
 
-            params_to_prune.append((m, "weight"))
+            params_to_prune.append((module, "weight"))
             numel = int(weight.numel())
             numels_per_param.append(numel)
             total_elems += numel
@@ -164,7 +324,9 @@ class TabPFNContext_2_5(BaseContext):
         active_indices = active_global.nonzero(as_tuple=False).view(-1).to(torch.long)
 
         if active_indices.numel() > 1:
-            gen = torch.Generator().manual_seed(int(seed))
+            gen = torch.Generator()
+            if seed is not None:
+                gen.manual_seed(int(seed))
             perm = torch.randperm(active_indices.numel(), generator=gen)
             active_indices = active_indices[perm]
 
@@ -174,118 +336,53 @@ class TabPFNContext_2_5(BaseContext):
             active_indices=active_indices,
         )
 
-    def get_active_structs(self, seed: int) -> StructView:
+    def get_active_structs(
+        self,
+        *,
+        seed: Optional[int] = None,
+        model: Optional[Any] = None,
+    ) -> StructView:
         active_structs: List[Tuple[nn.Linear, int]] = []
 
         with torch.no_grad():
-            for m in self.iter_prunable_linear_modules():
-                W = m.weight
-                mask = getattr(m, "weight_mask", None)
-                M = mask if mask is not None else (W != 0).to(W.dtype)
+            for module in self.iter_prunable_linear_modules(model=model):
+                weight = module.weight
+                mask = getattr(module, "weight_mask", None)
+                active_mask = mask if mask is not None else (weight != 0)
 
-                row_active = (M.view(W.size(0), -1).sum(dim=1) > 0)
+                row_active = (active_mask.view(weight.size(0), -1).sum(dim=1) > 0)
 
-                b = getattr(m, "bias", None)
-                if isinstance(b, torch.Tensor):
-                    row_active = row_active | (b != 0)
+                bias = getattr(module, "bias", None)
+                if isinstance(bias, torch.Tensor):
+                    row_active = row_active | (bias != 0)
 
                 active_rows = row_active.nonzero(as_tuple=False).view(-1).tolist()
-                for r in active_rows:
-                    active_structs.append((m, int(r)))
+                for row_idx in active_rows:
+                    active_structs.append((module, int(row_idx)))
 
         if len(active_structs) > 1:
-            gen = torch.Generator().manual_seed(int(seed))
+            gen = torch.Generator()
+            if seed is not None:
+                gen.manual_seed(int(seed))
             perm = torch.randperm(len(active_structs), generator=gen).tolist()
             active_structs = [active_structs[i] for i in perm]
 
         return StructView(active_structs=active_structs)
 
-    def get_transformer_blocks(self) -> TransformerBlockView:
-        backbone = self.find_backbone()
-        blocks, path = self._find_block_container(backbone)
-
-        block_indices = [i for i, _block in enumerate(blocks)]
+    def get_transformer_blocks(self, model: Optional[Any] = None) -> TransformerBlockView:
+        _, _, layers = self._get_layers_container(model=model)
 
         return TransformerBlockView(
-            container=blocks,
-            path=path,
-            block_indices=block_indices,
+            container=layers,
+            path="transformer_encoder.layers",
+            block_indices=list(range(len(layers))),
         )
 
-    def _iter_block_containers(
-        self,
-        root: nn.Module,
-    ) -> List[Tuple[str, Union[nn.Sequential, nn.ModuleList]]]:
-        out: List[Tuple[str, Union[nn.Sequential, nn.ModuleList]]] = []
-        named = dict(root.named_modules())
-
-        for full_name, mod in named.items():
-            for attr_name in dir(mod):
-                if attr_name.startswith("_"):
-                    continue
-                try:
-                    attr = getattr(mod, attr_name)
-                except Exception:
-                    continue
-
-                if isinstance(attr, (nn.Sequential, nn.ModuleList)) and len(attr) >= 1:
-                    path = f"{full_name}.{attr_name}" if full_name else attr_name
-                    out.append((path, attr))
-
-        return out
-
-    def _count_module_params(self, module: nn.Module) -> int:
-        total = 0
-        for param in module.parameters():
-            if param is None:
-                continue
-            total += param.numel()
-        return int(total)
-
-    def _find_block_container(
-        self,
-        backbone: nn.Module,
-    ) -> Tuple[Union[nn.Sequential, nn.ModuleList], str]:
-        candidates: List[Tuple[float, str, Union[nn.Sequential, nn.ModuleList]]] = []
-
-        for path, cont in self._iter_block_containers(backbone):
-            if len(cont) < 2:
-                continue
-
-            blocks_param = 0
-            bonus = 0.0
-
-            for block in cont:
-                p = self._count_module_params(block)
-                blocks_param += p
-
-                tn = type(block).__name__.lower()
-                if "transformer" in tn or "attention" in tn:
-                    bonus += p * 0.5
-                elif "block" in tn or "layer" in tn:
-                    bonus += p * 0.1
-
-            if blocks_param <= 0:
-                continue
-
-            score = float(blocks_param) + float(bonus)
-            candidates.append((score, path, cont))
-
-        if not candidates:
-            raise RuntimeError(
-                "Kein geeigneter Block-Container gefunden "
-                "(ModuleList/Sequential mit >=2 Blöcken und >0 Parametern)."
-            )
-
-        candidates.sort(key=lambda t: t[0], reverse=True)
-        _, best_path, best_cont = candidates[0]
-        return best_cont, best_path
-    
     def get_passthrough_block(self, template: Optional[nn.Module] = None) -> BasePassthroughBlock:
         return PassthroughBlockTabPFN(template=template)
-    
-    def print_model_overview(self, max_lines: int = 400) -> None:
-        backbone = self.find_backbone()
+
+    def print_model_overview(self, max_lines: int = 400, model: Optional[Any] = None) -> None:
+        backbone = self.find_backbone(model=model)
 
         print("\n" + "=" * 100)
         print(f"Model overview for {self.context_name}")
@@ -295,7 +392,7 @@ class TabPFNContext_2_5(BaseContext):
         lines_printed = 0
         for name, module in backbone.named_modules():
             indent = "  " * name.count(".")
-            mod_type = type(module).__name__
+            module_type = type(module).__name__
 
             extra = ""
             if isinstance(module, nn.Linear):
@@ -304,7 +401,7 @@ class TabPFNContext_2_5(BaseContext):
                     extra = f"  weight_shape={tuple(weight.shape)}"
 
             display_name = name if name else "<root>"
-            print(f"{indent}{display_name}: {mod_type}{extra}")
+            print(f"{indent}{display_name}: {module_type}{extra}")
 
             lines_printed += 1
             if lines_printed >= max_lines:
@@ -313,9 +410,8 @@ class TabPFNContext_2_5(BaseContext):
 
         print("=" * 100 + "\n")
 
-
-    def print_all_linear_modules(self) -> None:
-        backbone = self.find_backbone()
+    def print_all_linear_modules(self, model: Optional[Any] = None) -> None:
+        backbone = self.find_backbone(model=model)
 
         print("\n" + "=" * 100)
         print(f"All linear modules for {self.context_name}")
@@ -346,17 +442,8 @@ class TabPFNContext_2_5(BaseContext):
 
         print("=" * 100 + "\n")
 
-
-    def print_prunable_overview(self) -> None:
-        selected: List[Tuple[str, nn.Linear]] = []
-
-        for name, module in self.find_backbone().named_modules():
-            if not isinstance(module, nn.Linear):
-                continue
-            if not hasattr(module, "weight") or not isinstance(module.weight, torch.Tensor):
-                continue
-            if re.fullmatch(r"blocks\.\d+\.mlp\.(0|2)", name):
-                selected.append((name, module))
+    def print_prunable_overview(self, model: Optional[Any] = None) -> None:
+        selected = self._iter_prunable_linear_named_modules(model=model)
 
         print("\n" + "=" * 100)
         print(f"Prunable overview for {self.context_name}")

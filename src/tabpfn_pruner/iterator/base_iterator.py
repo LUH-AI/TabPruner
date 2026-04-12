@@ -31,8 +31,5 @@ class BaseIterator:
         self.done: bool = False
         self.last_step: Optional["PrunerStep"] = None
 
-    def _set_state(self, ctx: BaseContext, state: dict) -> None:
-        ctx.find_backbone().load_state_dict(state)
-
     def next(self, ctx: BaseContext) -> Optional["BasePruner"]:
         raise NotImplementedError
