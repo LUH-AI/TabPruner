@@ -8,9 +8,10 @@ from py_experimenter.result_processor import ResultProcessor
 
 from app_config import AppConfig
 from config_resolver import ConfigResolver
-from constants import FIXED_MARKER, IteratorType, RunMode
+from constants import FIXED_MARKER, ContextName, DatasetType, IteratorType, RunMode
 from context.base_context import ModelSnapshot
 from dataset import Dataset
+from openml_task import OpenMLTask
 from openml_task_builder import OpenMLTaskBuilder
 from pruner.base_pruner import BasePruner
 from pruner.pruner_step import PrunerStep
@@ -56,6 +57,16 @@ class ExperimenterRunner:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
 
+        openml_task_builder: OpenMLTaskBuilder = OpenMLTaskBuilder()
+        task: OpenMLTask = openml_task_builder.build_task(openml_task_id=self.cfg.openml_task_id)
+
+        if task.dataset_type == DatasetType.REGRESSION and self.cfg.context == ContextName.TABICLV2:
+            print(
+                f"[SKIP] context={self.cfg.context} | "
+                f"dataset_type={task.dataset_type}"
+            )
+            return True
+
         if self.cfg.mode == RunMode.TABARENA:
             if self.cfg.openml_dataset_id is not None:
                 meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)
@@ -86,15 +97,6 @@ class ExperimenterRunner:
 
         return False
 
-    def _was_any_pipeline_canceled_by_time(self) -> int:
-        if self.run_executer is None:
-            return 0
-
-        if not self.run_executer.pipelines:
-            return 0
-
-        return int(any(pipeline.canceled_by_time for _, pipeline in self.run_executer.pipelines))
-
     def _save_skipped_results(self) -> None:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
@@ -122,7 +124,6 @@ class ExperimenterRunner:
             "final_infer_time_test_s": None,
             "final_iterations_done": 0,
             "final_skipped": 1,
-            "final_canceled_by_time": 0,
         })
 
     def _save_run_results(self) -> None:
@@ -151,7 +152,6 @@ class ExperimenterRunner:
             "final_infer_time_test_s": final_snap.t_infer_test,
             "final_iterations_done": iterations_done,
             "final_skipped": 0,
-            "final_canceled_by_time": self._was_any_pipeline_canceled_by_time(),
         })
 
     def _save_checkpoints_in_db(self) -> None:
@@ -217,7 +217,6 @@ class ExperimenterRunner:
                 "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
                 "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
                 "outer_fold_idx": outer_idx,
-                "canceled_by_time": int(pipeline.canceled_by_time),
                 "meta": "",
             }
         })
@@ -226,7 +225,6 @@ class ExperimenterRunner:
 
     def _save_pruner_checkpoint_in_db(
         self,
-        pipeline: PrunerPipeline,
         pruner: BasePruner,
         global_step: int,
         outer_fold_idx: Optional[int],
@@ -262,7 +260,6 @@ class ExperimenterRunner:
                 "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
                 "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
                 "outer_fold_idx": outer_fold_idx,
-                "canceled_by_time": int(pipeline.canceled_by_time),
                 "meta": json.dumps(meta),
             }
         })
@@ -305,7 +302,6 @@ class ExperimenterRunner:
                     "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
                     "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
                     "outer_fold_idx": outer_fold_idx,
-                    "canceled_by_time": int(pipeline.canceled_by_time),
                     "meta": json.dumps({
                         "block_idx": block.block_idx
                     }),

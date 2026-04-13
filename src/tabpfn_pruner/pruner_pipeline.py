@@ -19,8 +19,6 @@ class PrunerPipeline:
     Run this class over an iterator to prune a model context.
     """
 
-    MAX_RUNTIME_SECONDS = 60 * 60
-
     def __init__(self, iterator: BaseIterator, prepruner: Optional[BasePruner] = None) -> None:
         self.iterator: BaseIterator = iterator
 
@@ -39,11 +37,8 @@ class PrunerPipeline:
         self._last_ctx: Optional[BaseContext] = None
         self.prepruner: Optional[BasePruner] = prepruner
 
-        self.canceled_by_time: bool = False
-
     def run(self, ctx: BaseContext) -> None:
         self._last_ctx = ctx
-        self.canceled_by_time = False
 
         ctx.reset_working_to_base()
 
@@ -58,8 +53,6 @@ class PrunerPipeline:
             f"weights_abs={self.base_snap.weights_abs} | "
             f"weights_active_abs={self.base_snap.weights_active_abs}"
         )
-
-        start_ts = time.perf_counter()
 
         if self.prepruner is not None and not isinstance(self.iterator, RunnerIterator):
             print("Run Prepruner")
@@ -89,16 +82,6 @@ class PrunerPipeline:
 
         print("Start pipeline loop")
         while True:
-            elapsed = time.perf_counter() - start_ts
-            if elapsed >= self.MAX_RUNTIME_SECONDS:
-                self.canceled_by_time = True
-                print(
-                    f"[PIPE] canceled by time | "
-                    f"elapsed={elapsed:.2f}s | "
-                    f"limit={self.MAX_RUNTIME_SECONDS}s"
-                )
-                break
-
             pruner = self.iterator.next(ctx)
             if pruner is None:
                 break
@@ -133,7 +116,6 @@ class PrunerPipeline:
             f"weights_abs={self.final_snap.weights_abs} | "
             f"weights_active_abs={self.final_snap.weights_active_abs} | "
             f"steps={self.iterator.step_index} | "
-            f"canceled_by_time={self.canceled_by_time}"
         )
 
     def get_runner_steps(self) -> List[PrunerStep]:
