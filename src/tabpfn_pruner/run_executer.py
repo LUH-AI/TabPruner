@@ -134,10 +134,10 @@ class RunExecuter:
 
                     if on_step_finished is not None:
                         on_step_finished(
-                            pipeline_obj,
-                            pruner,
-                            global_step,
-                            outer_fold_idx,
+                            pipeline=pipeline_obj,
+                            pruner=pruner,
+                            global_step=global_step,
+                            outer_fold_idx=outer_fold_idx,
                         )
 
                 pipeline.run(
