@@ -15,6 +15,7 @@ from run_executer import RunExecuter
 
 def main() -> None:
     os.chdir(PROJECT_ROOT)
+    print("Start")
 
     project_path("artifacts", "db").mkdir(parents=True, exist_ok=True)
     project_path("artifacts", "runs").mkdir(parents=True, exist_ok=True)

@@ -146,6 +146,100 @@ class RunIO:
     ) -> str:
         return f"checkpoint{global_step:03d}_fold_{outer_fold_idx}_{label}_{self.timestamp}"
 
+    def save_snapshot_checkpoint(
+        self,
+        *,
+        cfg: RunConfig,
+        snapshot: ModelSnapshot,
+        model: Any,
+        pruning_state: Optional[ActivePruningState],
+        label: str,
+        global_step: int,
+        outer_fold_idx: int,
+    ) -> str:
+        self._last_storage_modes = set(cfg.storage_mode or [])
+
+        checkpoint_name = self._build_checkpoint_name(
+            global_step=global_step,
+            outer_fold_idx=outer_fold_idx,
+            label=label,
+        )
+
+        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = self.save_checkpoint(
+            model=model,
+            pruning_state=pruning_state,
+            checkpoint_name=checkpoint_name,
+            cfg=cfg,
+            outer_fold_idx=outer_fold_idx,
+        )
+
+        snapshot.bytes_raw = bytes_raw
+        snapshot.bytes_sparsity = bytes_sparsity
+        snapshot.bytes_raw_zip = bytes_raw_zip
+        snapshot.bytes_sparsity_zip = bytes_sparsity_zip
+
+        return checkpoint_name
+
+    def save_pipeline_step(
+        self,
+        *,
+        cfg: RunConfig,
+        pipeline: PrunerPipeline,
+        pruner: Optional[BasePruner],
+        global_step: int,
+        outer_fold_idx: int,
+    ) -> None:
+        self._last_storage_modes = set(cfg.storage_mode or [])
+
+        if pruner is None:
+            if pipeline.base_snap is None:
+                raise ValueError("pipeline.base_snap ist None.")
+            if pipeline.base_model is None:
+                raise ValueError("pipeline.base_model ist None.")
+
+            self.save_snapshot_checkpoint(
+                cfg=cfg,
+                snapshot=pipeline.base_snap,
+                model=pipeline.base_model,
+                pruning_state=pipeline.base_pruning_state,
+                label="BASE",
+                global_step=global_step,
+                outer_fold_idx=outer_fold_idx,
+            )
+            return
+
+        if isinstance(pruner, TransformerBlockPruner):
+            step = global_step
+
+            for block in pruner.blocks:
+                if not block.success or block.snapshot is None or block.model is None:
+                    continue
+
+                self.save_snapshot_checkpoint(
+                    cfg=cfg,
+                    snapshot=block.snapshot,
+                    model=block.model,
+                    pruning_state=block.pruning_state,
+                    label=f"{pruner.shortname}_block{block.block_idx}",
+                    global_step=step,
+                    outer_fold_idx=outer_fold_idx,
+                )
+                step += 1
+            return
+
+        if pruner.last_snapshot is None or pruner.last_model is None:
+            return
+
+        self.save_snapshot_checkpoint(
+            cfg=cfg,
+            snapshot=pruner.last_snapshot,
+            model=pruner.last_model,
+            pruning_state=pruner.last_pruning_state,
+            label=pruner.shortname,
+            global_step=global_step,
+            outer_fold_idx=outer_fold_idx,
+        )
+
     def save_checkpoints(
         self,
         *,

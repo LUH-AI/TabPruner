@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import copy
-import time
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 from context.base_context import ActivePruningState, BaseContext, ModelSnapshot
 from iterator.base_iterator import BaseIterator
@@ -37,7 +36,14 @@ class PrunerPipeline:
         self._last_ctx: Optional[BaseContext] = None
         self.prepruner: Optional[BasePruner] = prepruner
 
-    def run(self, ctx: BaseContext) -> None:
+    def run(
+        self,
+        ctx: BaseContext,
+        outer_fold_idx: int,
+        on_step_finished: Optional[
+            Callable[[PrunerPipeline, Optional[BasePruner], int, int], None]
+        ] = None,
+    ) -> None:
         self._last_ctx = ctx
 
         ctx.reset_working_to_base()
@@ -53,6 +59,13 @@ class PrunerPipeline:
             f"weights_abs={self.base_snap.weights_abs} | "
             f"weights_active_abs={self.base_snap.weights_active_abs}"
         )
+
+        global_step = 0
+
+        if on_step_finished is not None:
+            on_step_finished(self, None, global_step, outer_fold_idx)
+
+        global_step += 1
 
         if self.prepruner is not None and not isinstance(self.iterator, RunnerIterator):
             print("Run Prepruner")
@@ -80,6 +93,16 @@ class PrunerPipeline:
                     f"nonzero={int(snap.weights_active_abs)}"
                 )
 
+            if on_step_finished is not None:
+                on_step_finished(self, self.prepruner, global_step, outer_fold_idx)
+
+            if isinstance(self.prepruner, TransformerBlockPruner):
+                for block in self.prepruner.blocks:
+                    if block.success and block.snapshot is not None and block.model is not None:
+                        global_step += 1
+            else:
+                global_step += 1
+
         print("Start pipeline loop")
         while True:
             pruner = self.iterator.next(ctx)
@@ -104,6 +127,16 @@ class PrunerPipeline:
                     f"nonzero={int(snap.weights_active_abs)}"
                 )
 
+            if on_step_finished is not None:
+                on_step_finished(self, pruner, global_step, outer_fold_idx)
+
+            if isinstance(pruner, TransformerBlockPruner):
+                for block in pruner.blocks:
+                    if block.success and block.snapshot is not None and block.model is not None:
+                        global_step += 1
+            else:
+                global_step += 1
+
         ctx.reset_working_to_base()
 
         self.final_snap = ctx._measure_snapshot_for_current_working_state()
@@ -119,9 +152,6 @@ class PrunerPipeline:
         )
 
     def get_runner_steps(self) -> List[PrunerStep]:
-        """
-        Returns a list of all valid pruner steps within the pipeline.
-        """
         out: List[PrunerStep] = []
         for i, p in enumerate(self.steps, start=1):
             step: PrunerStep = p.get_pruner_step(step_index=i)

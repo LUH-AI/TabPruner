@@ -1,4 +1,6 @@
-from typing import List, Optional, Tuple
+from __future__ import annotations
+
+from typing import Callable, List, Optional, Tuple
 
 from cli import CLI
 from constants import ClassificationMetric, RegressionMetric, RunMode, SplitName
@@ -7,6 +9,7 @@ from context.context_builder import ContextBuilder
 from openml_task import OpenMLTask
 from openml_task_builder import OpenMLTaskBuilder
 from pipeline_builder import PipelineBuilder
+from pruner.base_pruner import BasePruner
 from pruner_pipeline import PrunerPipeline
 from run_config import RunConfig
 from run_io import RunIO
@@ -58,7 +61,14 @@ class RunExecuter:
 
         return [runner_outer_fold]
 
-    def run(self, cfg: RunConfig, task: Optional[OpenMLTask] = None) -> None:
+    def run(
+        self,
+        cfg: RunConfig,
+        task: Optional[OpenMLTask] = None,
+        on_step_finished: Optional[
+            Callable[[PrunerPipeline, Optional[BasePruner], int, int], None]
+        ] = None,
+    ) -> None:
         CLI.configure(verbose=cfg.debug_print)
 
         self.io = RunIO()
@@ -107,20 +117,41 @@ class RunExecuter:
                 )
 
                 pipeline = PipelineBuilder().build(cfg, ctx=self.ctx, qt_abs=base_qt_abs)
-                pipeline.run(ctx=self.ctx)
+
+                def handle_step_finished(
+                    pipeline_obj: PrunerPipeline,
+                    pruner: Optional[BasePruner],
+                    global_step: int,
+                    outer_fold_idx: int,
+                ) -> None:
+                    self.io.save_pipeline_step(
+                        cfg=cfg,
+                        pipeline=pipeline_obj,
+                        pruner=pruner,
+                        global_step=global_step,
+                        outer_fold_idx=outer_fold_idx,
+                    )
+
+                    if on_step_finished is not None:
+                        on_step_finished(
+                            pipeline_obj,
+                            pruner,
+                            global_step,
+                            outer_fold_idx,
+                        )
+
+                pipeline.run(
+                    ctx=self.ctx,
+                    outer_fold_idx=outer_idx,
+                    on_step_finished=handle_step_finished,
+                )
 
                 self.io.save_runner_config(cfg, pipeline, outer_idx)
-                self.io.save_checkpoints(
-                    cfg=cfg,
-                    pipeline=pipeline,
-                    pruning_state=pipeline.final_pruning_state,
-                    outer_fold_idx=outer_idx,
-                )
                 self.io.save_final_model(pipeline, outer_idx)
-
-                pipeline.clear_models()
 
                 self.pipeline = pipeline
                 self.pipelines.append((outer_idx, pipeline))
+
+                pipeline.clear_models()
 
                 print(f"[RUN] outer_fold={outer_idx} done")

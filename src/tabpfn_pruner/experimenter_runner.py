@@ -19,7 +19,6 @@ from pruner.transformer_block_pruner import TransformerBlockPruner
 from pruner_pipeline import PrunerPipeline
 from run_config import RunConfig
 from run_executer import RunExecuter
-from run_io import RunIO
 
 
 class ExperimenterRunner:
@@ -41,9 +40,11 @@ class ExperimenterRunner:
             return
 
         self.run_executer = RunExecuter()
-        self.run_executer.run(self.cfg)
+        self.run_executer.run(
+            self.cfg,
+            on_step_finished=self._on_pipeline_step_finished,
+        )
 
-        self._save_checkpoints_in_db()
         self._save_run_results()
 
     def _build_run_config(self, parameters: Dict[str, Any]) -> RunConfig:
@@ -154,93 +155,68 @@ class ExperimenterRunner:
             "final_skipped": 0,
         })
 
-    def _save_checkpoints_in_db(self) -> None:
-        if self.cfg is None or self.run_executer is None:
-            raise ValueError("Run wurde noch nicht ausgeführt.")
+    def _on_pipeline_step_finished(
+        self,
+        *,
+        pipeline: PrunerPipeline,
+        pruner: Optional[BasePruner],
+        global_step: int,
+        outer_fold_idx: int,
+    ) -> None:
+        if pruner is None:
+            if pipeline.base_snap is None:
+                raise ValueError("pipeline.base_snap ist None.")
 
-        for outer_idx, pipeline in self.run_executer.pipelines:
-            global_step = 0
-            global_step = self._save_baseline_checkpoint_in_db(
-                pipeline=pipeline,
+            self._log_snapshot(
                 global_step=global_step,
-                outer_idx=outer_idx,
+                kind="BASE",
+                snap=pipeline.base_snap,
+                outer_fold_idx=outer_fold_idx,
+                meta={},
             )
+            return
 
-            for pruner in pipeline.steps:
-                if isinstance(pruner, TransformerBlockPruner):
-                    global_step = self._save_tbp_checkpoints_in_db(
-                        pipeline=pipeline,
-                        pruner=pruner,
-                        global_step=global_step,
-                        outer_fold_idx=outer_idx,
-                    )
+        if isinstance(pruner, TransformerBlockPruner):
+            for block in pruner.blocks:
+                if not block.success or block.snapshot is None:
                     continue
 
-                global_step = self._save_pruner_checkpoint_in_db(
-                    pipeline=pipeline,
-                    pruner=pruner,
+                self._log_snapshot(
                     global_step=global_step,
-                    outer_fold_idx=outer_idx,
+                    kind=pruner.shortname,
+                    snap=block.snapshot,
+                    outer_fold_idx=outer_fold_idx,
+                    meta={"block_idx": block.block_idx},
                 )
+                global_step += 1
+            return
 
-    def _save_baseline_checkpoint_in_db(
-        self,
-        pipeline: PrunerPipeline,
-        global_step: int,
-        outer_idx: int,
-    ) -> int:
-        if pipeline.base_snap is None:
-            raise ValueError("pipeline.base_snap ist None.")
-
-        base_snapshot: ModelSnapshot = pipeline.base_snap
-
-        self.result_processor.process_logs({
-            "pipeline_steps": {
-                "step": global_step,
-                "kind": "BASE",
-                "weights_abs": base_snapshot.weights_abs,
-                "weights_prunable": base_snapshot.weights_prunable,
-                "structs_abs": base_snapshot.structs_abs,
-                "structs_prunable": base_snapshot.structs_prunable,
-                "weights_active_abs": base_snapshot.weights_active_abs,
-                "structs_active_abs": base_snapshot.structs_active_abs,
-                "t_infer_val": base_snapshot.t_infer_val,
-                "Q_val": base_snapshot.Q_val,
-                "t_infer_test": base_snapshot.t_infer_test,
-                "Q_test": base_snapshot.Q_test,
-                "memory_bytes_raw": base_snapshot.bytes_raw,
-                "memory_bytes_sparsity": base_snapshot.bytes_sparsity,
-                "memory_bytes_raw_zip": base_snapshot.bytes_raw_zip,
-                "memory_bytes_sparsity_zip": base_snapshot.bytes_sparsity_zip,
-                "ram_val_before_bytes": base_snapshot.ram_val_before_bytes,
-                "ram_val_peak_bytes": base_snapshot.ram_val_peak_bytes,
-                "vram_alloc_val_before_bytes": base_snapshot.vram_alloc_val_before_bytes,
-                "vram_alloc_val_peak_bytes": base_snapshot.vram_alloc_val_peak_bytes,
-                "outer_fold_idx": outer_idx,
-                "meta": "",
-            }
-        })
-
-        return global_step + 1
-
-    def _save_pruner_checkpoint_in_db(
-        self,
-        pruner: BasePruner,
-        global_step: int,
-        outer_fold_idx: Optional[int],
-    ) -> int:
         if pruner.last_snapshot is None:
-            return global_step
+            return
 
-        snap = pruner.last_snapshot
         pruner_step: PrunerStep = pruner.get_pruner_step(step_index=global_step)
 
-        meta = asdict(pruner_step)
+        self._log_snapshot(
+            global_step=global_step,
+            kind=pruner.shortname,
+            snap=pruner.last_snapshot,
+            outer_fold_idx=outer_fold_idx,
+            meta=asdict(pruner_step),
+        )
 
+    def _log_snapshot(
+        self,
+        *,
+        global_step: int,
+        kind: str,
+        snap: ModelSnapshot,
+        outer_fold_idx: int,
+        meta: Dict[str, Any],
+    ) -> None:
         self.result_processor.process_logs({
             "pipeline_steps": {
                 "step": global_step,
-                "kind": pruner.shortname,
+                "kind": kind,
                 "weights_abs": snap.weights_abs,
                 "weights_prunable": snap.weights_prunable,
                 "structs_abs": snap.structs_abs,
@@ -263,51 +239,3 @@ class ExperimenterRunner:
                 "meta": json.dumps(meta),
             }
         })
-
-        return global_step + 1
-
-    def _save_tbp_checkpoints_in_db(
-        self,
-        pipeline: PrunerPipeline,
-        pruner: TransformerBlockPruner,
-        global_step: int,
-        outer_fold_idx: Optional[int],
-    ) -> int:
-        for block in pruner.blocks:
-            if not block.success or block.snapshot is None:
-                continue
-
-            snap = block.snapshot
-
-            self.result_processor.process_logs({
-                "pipeline_steps": {
-                    "step": global_step,
-                    "kind": pruner.shortname,
-                    "weights_abs": snap.weights_abs,
-                    "weights_prunable": snap.weights_prunable,
-                    "structs_abs": snap.structs_abs,
-                    "structs_prunable": snap.structs_prunable,
-                    "weights_active_abs": snap.weights_active_abs,
-                    "structs_active_abs": snap.structs_active_abs,
-                    "t_infer_val": snap.t_infer_val,
-                    "Q_val": snap.Q_val,
-                    "t_infer_test": snap.t_infer_test,
-                    "Q_test": snap.Q_test,
-                    "memory_bytes_raw": snap.bytes_raw,
-                    "memory_bytes_sparsity": snap.bytes_sparsity,
-                    "memory_bytes_raw_zip": snap.bytes_raw_zip,
-                    "memory_bytes_sparsity_zip": snap.bytes_sparsity_zip,
-                    "ram_val_before_bytes": snap.ram_val_before_bytes,
-                    "ram_val_peak_bytes": snap.ram_val_peak_bytes,
-                    "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
-                    "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
-                    "outer_fold_idx": outer_fold_idx,
-                    "meta": json.dumps({
-                        "block_idx": block.block_idx
-                    }),
-                }
-            })
-
-            global_step += 1
-
-        return global_step
