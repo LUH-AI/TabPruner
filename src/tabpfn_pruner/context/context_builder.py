@@ -106,7 +106,7 @@ class ContextBuilder:
 
         dataset.print()
 
-        outer_folds = ContextBuilder._build_outer_folds(
+        outer_folds = ContextBuilder._build_outer_folds_single(
             dataset=dataset,
             seed=cfg.seed,
             n_outer_folds=cfg.outer_fold,

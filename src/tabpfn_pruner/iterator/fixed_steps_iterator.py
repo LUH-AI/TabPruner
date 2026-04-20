@@ -5,6 +5,7 @@ from typing import Optional, Sequence
 from context.base_context import BaseContext, ModelSnapshot
 from iterator.base_iterator import BaseIterator
 from pruner.base_pruner import BasePruner
+from pruner.pruner_state import PrunerIntervalState, PrunerState
 from pruner.pruner_state_manager import PrunerStateManager
 from pruner.pruner_step import PrunerStep
 from pruner.pruner_factory_registry import PrunerFactoryRegistry
@@ -76,7 +77,7 @@ class FixedStepsIterator(BaseIterator):
                 self.done = True
                 return None
 
-            pruner.state = state
+            pruner.pruner_state = state
             pruner.run()
 
             snap: Optional[ModelSnapshot] = pruner.last_snapshot
