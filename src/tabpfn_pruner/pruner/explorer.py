@@ -91,6 +91,9 @@ class Explorer:
             yield from child.iter_accepted_intervals()
 
     def search(self) -> None:
+        if self.intervals_remaining <= 0:
+            return
+
         self.intervals = self._make_intervals()
         if not self.intervals:
             return
@@ -104,6 +107,9 @@ class Explorer:
         )
 
         for interval in self.intervals:
+            if self.intervals_remaining <= 0:
+                return
+
             working_before = self.pruner.ctx.capture_working_state()
 
             def apply_pruning(model, interval_obj: Interval = interval) -> None:
@@ -136,9 +142,6 @@ class Explorer:
                 self.intervals_remaining -= 1
             else:
                 self.pruner.ctx.restore_working_state(working_before)
-
-        if self.intervals_remaining <= 0:
-            return
 
         if self.depth_remaining <= 0:
             return

@@ -2,8 +2,8 @@ PY_EXPERIMENTER:
   n_jobs: 1
 
   Database:
-    provider: sqlite
-    database: artifacts/db/tabpfn_pruning_db
+    provider: mysql
+    database: tabpfn_pruning
 
     table:
       name: tabpfn_pruning
@@ -14,30 +14,27 @@ PY_EXPERIMENTER:
         outer_fold: {type: INT, values: [3] }
         inner_fold: {type: INT, values: [8] }
 
-        context: { type: VARCHAR(20), values: ["TabPFN2_6"]}
+        context: { type: VARCHAR(20), values: ["TabPFN2_6", "TabPFN2_5", "TabICLv2"]}
         openml_task_id: {type: INT, values: [363629] }
         openml_dataset_id: { type: INT, values: [15] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric_cl: { type: VARCHAR(50), values: ["f_measure"] }
         metric_reg: { type: VARCHAR(50), values: ["root_mean_squared_error"] }
-        qt_pct: { type: DOUBLE, values: [10.0] }
+        qt_pct: { type: DOUBLE, values: [1, 5] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
 
-        prepruner: { type: VARCHAR(20), values: ["TBP"] }
+        prepruner: { type: VARCHAR(20), values: ["TBP", ""] }
         pipeline_order: { type: VARCHAR(50), values: ["sp-int,up-int"] }
-        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_"] }
-        iterator: { type: VARCHAR(20), values: ["fixed"] }
+        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_", "sp-int,up-int"] }
+        iterator: { type: VARCHAR(20), values: ["fixed", "search"] }
         iterations: { type: INT, values: [50] }
         
-        explorer_min_intervals: { type: INT, values: [3] }
+        explorer_min_intervals: { type: INT, values: [1] }
         explorer_max_depth: { type: INT, values: [2] }
 
-        up_num_intervals: { type: INT, values: [10] }
-        up_attempts_per_width: { type: INT, values: [5] }
-
-        sp_num_intervals: { type: INT, values: [10] }
-        sp_attempts_per_width: { type: INT, values: [5] }
+        up_attempts_per_width: { type: INT, values: [1] }
+        sp_attempts_per_width: { type: INT, values: [1] }
 
       resultfields:
         final_mode: VARCHAR(64)
@@ -52,7 +49,6 @@ PY_EXPERIMENTER:
         final_infer_time_test_s: DOUBLE
         final_iterations_done: INT
         final_skipped: INT
-        final_canceled_by_time: INT
 
     logtables:
       pipeline_steps:
@@ -83,6 +79,5 @@ PY_EXPERIMENTER:
           vram_alloc_val_peak_bytes: BIGINT
 
           outer_fold_idx: INT
-          canceled_by_time: INT
 
           meta: TEXT

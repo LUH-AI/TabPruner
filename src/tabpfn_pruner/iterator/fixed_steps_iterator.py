@@ -70,7 +70,13 @@ class FixedStepsIterator(BaseIterator):
             base_nz = int(ctx.get_current_weights_active_abs())
 
             pruner: BasePruner = self._factory.create(short)
-            pruner.pruner_state = self.pruner_state_manager.get_state(pruner.shortname)
+            state: PrunerState = self.pruner_state_manager.get_state(pruner.shortname)
+
+            if isinstance(state, PrunerIntervalState) and state.done:
+                self.done = True
+                return None
+
+            pruner.state = state
             pruner.run()
 
             snap: Optional[ModelSnapshot] = pruner.last_snapshot

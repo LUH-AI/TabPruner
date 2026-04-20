@@ -25,6 +25,8 @@ class PrunerIntervalState(PrunerState):
     idx: int = 0
     mult: int = 1
     attempts_left: int = 0
+    max_intervals_limit: int = 50
+    done: bool = False
 
     def __post_init__(self) -> None:
         self.min_intervals = int(self.min_intervals)
@@ -42,13 +44,19 @@ class PrunerIntervalState(PrunerState):
             self.attempts_left = int(self.attempts_per_width)
 
     def current_num_intervals(self) -> int:
-        return int(self.width_schedule[self.idx]) * int(self.mult)
+        val = int(self.width_schedule[self.idx]) * int(self.mult)
+        return min(val, self.max_intervals_limit)
 
     def _advance_width(self) -> None:
         self.idx += 1
         if self.idx >= len(self.width_schedule):
             self.idx = 0
             self.mult *= 10
+
+        if self.current_num_intervals() >= self.max_intervals_limit:
+            self.done = True
+            return
+
         self.attempts_left = int(self.attempts_per_width)
 
     def _decrement_attempt(self) -> None:

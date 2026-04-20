@@ -84,8 +84,13 @@ class SearchIterator(BaseIterator):
             ctx.reset_working_to_base()
 
             pruner: BasePruner = self._factory.create(short)
-            pruner.pruner_state = self.pruner_state_manager.get_state(pruner.shortname)
-            pruner.run()
+            state = self.pruner_state_manager.get_state(pruner.shortname)
+
+            if hasattr(state, "done") and state.done:
+                self.done = True
+                return None
+
+            pruner.pruner_state = state
 
             if pruner.last_snapshot is None or pruner.last_model is None:
                 continue
