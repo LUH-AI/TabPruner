@@ -107,7 +107,6 @@ class ContextBuilder:
         dataset.print()
 
         outer_folds = ContextBuilder._build_outer_folds(
-            cfg=cfg,
             dataset=dataset,
             seed=cfg.seed,
             n_outer_folds=cfg.outer_fold,
@@ -131,7 +130,6 @@ class ContextBuilder:
     
     @staticmethod
     def _build_outer_folds_single(
-        cfg: RunConfig,
         dataset: Dataset,
         seed: int,
         n_outer_folds: int,
@@ -223,7 +221,6 @@ class ContextBuilder:
 
     @staticmethod
     def _build_outer_folds(
-        cfg: RunConfig,
         dataset: Dataset,
         seed: int,
         n_outer_folds: int,
@@ -232,10 +229,6 @@ class ContextBuilder:
         X = dataset.X.reset_index(drop=True)
         y_series = dataset.y.reset_index(drop=True)
         y = y_series.to_numpy()
-
-        if cfg.context == ContextName.TABPFN2_5 or cfg.context == ContextName.TABPFN2_6:
-            for col in X.select_dtypes(include=['object', 'string']).columns:
-                X[col] = X[col].astype('category')
 
         if dataset.dataset_type == DatasetType.CLASSIFICATION:
             outer_splitter = StratifiedKFold(
