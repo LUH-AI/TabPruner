@@ -1,10 +1,9 @@
 from typing import List, Tuple, cast, Any
 
 import torch
-import torch.nn as nn
 
 from constants import PrunerName
-from context.base_context import BaseContext, WeightView, PrunableView
+from context.base_context import ActiveMLPState, ActivePruningState, BaseContext, WeightView, PrunableView
 from pruner.base_interval_pruner import BaseIntervalPruner
 from pruner.explorer import Interval
 
@@ -28,15 +27,30 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
 
         return k_start, k_end
 
-    def set_prunable_view(self, model: Any) -> PrunableView:
+    @staticmethod
+    def _find_mlp_state(
+        pruning_state: ActivePruningState,
+        mlp_path: str,
+    ) -> ActiveMLPState:
+        for block_state in pruning_state.blocks:
+            for mlp_state in block_state.mlps:
+                if mlp_state.path == mlp_path:
+                    return mlp_state
+
+        raise RuntimeError(f"Kein ActiveMLPState für Pfad gefunden: {mlp_path}")
+
+    def set_prunable_view(self) -> PrunableView:
         assert self.run_seed is not None
-        return self.ctx.get_active_weights(model=model, seed=int(self.run_seed))
+        return self.ctx.get_active_weights(seed=int(self.run_seed))
 
     def get_num_active(self, view: PrunableView) -> int:
         weight_view = cast(WeightView, view)
         return int(weight_view.active_indices.numel())
 
     def apply_interval(self, model: Any, view: PrunableView, interval: Interval) -> int:
+        if self.ctx.current_pruning_state is None:
+            raise RuntimeError("working_state is not initialized.")
+
         weight_view = cast(WeightView, view)
 
         active_indices = weight_view.active_indices
@@ -65,36 +79,39 @@ class UnstructuredIntervalPruner(BaseIntervalPruner):
 
         pruned_new = 0
         offset = 0
+        pruning_state = self.ctx.current_pruning_state
 
-        with torch.no_grad():
-            for (module, name), numel in zip(params_to_prune, numels_per_param):
-                numel = int(numel)
-                if numel <= 0:
-                    continue
+        for mlp_path, numel in zip(params_to_prune, numels_per_param):
+            numel = int(numel)
+            if numel <= 0:
+                continue
 
-                lo = offset
-                hi = offset + numel
+            lo = offset
+            hi = offset + numel
 
-                selected_for_param = selected_global[(selected_global >= lo) & (selected_global < hi)]
-                if selected_for_param.numel() == 0:
-                    offset = hi
-                    continue
-
-                idx_local = (selected_for_param - lo).to(torch.long)
-
-                weight = getattr(module, name)
-                if not isinstance(weight, torch.Tensor):
-                    offset = hi
-                    continue
-
-                flat_weight = weight.view(-1)
-                idx_device = idx_local.to(device=weight.device)
-
-                before_non_zero = (flat_weight.index_select(0, idx_device) != 0)
-                pruned_new += int(before_non_zero.sum().item())
-
-                flat_weight.index_fill_(0, idx_device, 0)
-
+            selected_for_param = selected_global[(selected_global >= lo) & (selected_global < hi)]
+            if selected_for_param.numel() == 0:
                 offset = hi
+                continue
+
+            idx_local = (selected_for_param - lo).to(torch.long)
+
+            mlp_state = self._find_mlp_state(
+                pruning_state=pruning_state,
+                mlp_path=mlp_path,
+            )
+
+            mask = mlp_state.mask
+            if not isinstance(mask, torch.Tensor):
+                offset = hi
+                continue
+
+            flat_mask = mask.view(-1)
+            before_active = (flat_mask.index_select(0, idx_local) != 0)
+            pruned_new += int(before_active.sum().item())
+
+            flat_mask.index_fill_(0, idx_local, 0)
+
+            offset = hi
 
         return int(pruned_new)

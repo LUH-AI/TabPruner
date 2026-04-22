@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, List, Optional
 
-from context.base_context import ModelSnapshot
+from context.base_context import ActivePruningState, ModelSnapshot
 
 if TYPE_CHECKING:
     from pruner.base_interval_pruner import BaseIntervalPruner
@@ -112,9 +111,9 @@ class Explorer:
 
             working_before = self.pruner.ctx.capture_working_state()
 
-            def apply_pruning(model, interval_obj: Interval = interval) -> None:
-                view = self.pruner.set_prunable_view(model)
-                newly_selected = int(self.pruner.apply_interval(model, view, interval_obj))
+            def apply_pruning(state: ActivePruningState, interval_obj: Interval = interval) -> None:
+                view = self.pruner.set_prunable_view()
+                newly_selected = int(self.pruner.apply_interval(state, view, interval_obj))
                 if newly_selected > 1:
                     self.had_multi_candidate = True
 

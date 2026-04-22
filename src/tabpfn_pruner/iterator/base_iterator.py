@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Optional
 
-
 from context.base_context import BaseContext
 from pruner.base_pruner import BasePruner
 from pruner.pruner_state_manager import PrunerStateManager
@@ -12,15 +11,14 @@ from pruner.pruner_step import PrunerStep
 
 class BaseIterator:
     """
-    The base iterator can be used as parent iterator for different kind of iterators
-    When used its easier for the pipeline because no special handling is needed
+    The base iterator can be used as parent iterator for different kind of iterators.
     """
     def __init__(
         self,
         *,
         qt_abs: float,
         pruner_state_manager: PrunerStateManager,
-        pruner_factory_registry: PrunerFactoryRegistry
+        pruner_factory_registry: PrunerFactoryRegistry,
     ) -> None:
         self.qt_abs = float(qt_abs)
 

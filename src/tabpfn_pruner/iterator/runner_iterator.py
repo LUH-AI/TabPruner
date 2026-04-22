@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import List, Optional
 
 from context.base_context import BaseContext
@@ -32,9 +33,6 @@ class RunnerIterator(BaseIterator):
         self.steps = steps
 
     def next(self, ctx: BaseContext) -> Optional[BasePruner]:
-        """
-        Start next iterator step.
-        """
         if self.step_index >= len(self.steps):
             self.done = True
             return None
@@ -48,6 +46,9 @@ class RunnerIterator(BaseIterator):
         pruner.run_from_runner(step=step)
 
         ctx.commit()
+
+        pruner.last_model = copy.deepcopy(ctx.model)
+        pruner.last_pruning_state = copy.deepcopy(ctx.current_pruning_state)
 
         self.last_step = step
         return pruner

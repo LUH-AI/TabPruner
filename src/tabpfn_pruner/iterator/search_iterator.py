@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import copy
 from typing import List, Optional
 
 import numpy as np
 
 from constants import DatasetType
-from context.base_context import BaseContext, ContextState
+from context.base_context import ActivePruningState, BaseContext
 from iterator.base_iterator import BaseIterator
 from pruner.base_pruner import BasePruner
 from pruner.pruner_factory_registry import PrunerFactoryRegistry
+from pruner.pruner_state import PrunerIntervalState, PrunerState
 from pruner.pruner_state_manager import PrunerStateManager
 from pruner.pruner_step import PrunerStep
 
@@ -24,10 +26,6 @@ class SearchIterator(BaseIterator):
         candidates: List[str],
         max_iterations: Optional[int] = None,
     ) -> None:
-        """
-        Search iterator is used to find the best current pruner for the current state.
-        A list of possible pruners is given and tried in every iteration.
-        """
         super().__init__(
             qt_abs=qt_abs,
             pruner_state_manager=pruner_state_manager,
@@ -39,9 +37,6 @@ class SearchIterator(BaseIterator):
         self.max_iterations: Optional[int] = max_iterations
 
     def next(self, ctx: BaseContext) -> Optional[BasePruner]:
-        """
-        Start the next iteration.
-        """
         if self.done:
             return None
 
@@ -60,14 +55,11 @@ class SearchIterator(BaseIterator):
         raise ValueError(f"Unknown dataset type: {dataset_type}")
 
     def next_classification(self, ctx: BaseContext) -> Optional[BasePruner]:
-        """
-        Start the next iteration for classification.
-        """
         ctx.reset_working_to_base()
-        base_weights_active_abs = int(ctx.get_current_weights_active_abs())
+        base_weights_active_abs = int(ctx.get_current_weights_active_abs(model=ctx.model))
 
         best_pruner: Optional[BasePruner] = None
-        best_working_state: Optional[ContextState] = None
+        best_working_state: Optional[ActivePruningState] = None
         best_kl: Optional[float] = None
         best_nz: Optional[int] = None
         best_q: Optional[float] = None
@@ -84,15 +76,16 @@ class SearchIterator(BaseIterator):
             ctx.reset_working_to_base()
 
             pruner: BasePruner = self._factory.create(short)
-            state = self.pruner_state_manager.get_state(pruner.shortname)
+            state: PrunerState = self.pruner_state_manager.get_state(pruner.shortname)
 
-            if hasattr(state, "done") and state.done:
+            if isinstance(state, PrunerIntervalState) and state.done:
                 self.done = True
                 return None
 
             pruner.pruner_state = state
+            pruner.run()
 
-            if pruner.last_snapshot is None or pruner.last_model is None:
+            if pruner.last_snapshot is None:
                 continue
 
             snap = pruner.last_snapshot
@@ -128,6 +121,9 @@ class SearchIterator(BaseIterator):
         ctx.restore_working_state(best_working_state)
         ctx.commit()
 
+        best_pruner.last_model = copy.deepcopy(ctx.model)
+        best_pruner.last_pruning_state = copy.deepcopy(ctx.current_pruning_state)
+
         self.step_index += 1
         self.last_step = PrunerStep(
             step_index=self.step_index,
@@ -145,14 +141,11 @@ class SearchIterator(BaseIterator):
         return best_pruner
 
     def next_regression(self, ctx: BaseContext) -> Optional[BasePruner]:
-        """
-        Start the next iteration for regression.
-        """
         ctx.reset_working_to_base()
-        base_weights_active_abs = int(ctx.get_current_weights_active_abs())
+        base_weights_active_abs = int(ctx.get_current_weights_active_abs(model=ctx.model))
 
         best_pruner: Optional[BasePruner] = None
-        best_working_state: Optional[ContextState] = None
+        best_working_state: Optional[ActivePruningState] = None
         best_nz: Optional[int] = None
         best_q: Optional[float] = None
 
@@ -167,10 +160,16 @@ class SearchIterator(BaseIterator):
             ctx.reset_working_to_base()
 
             pruner: BasePruner = self._factory.create(short)
-            pruner.pruner_state = self.pruner_state_manager.get_state(pruner.shortname)
+            state: PrunerState = self.pruner_state_manager.get_state(pruner.shortname)
+
+            if isinstance(state, PrunerIntervalState) and state.done:
+                self.done = True
+                return None
+
+            pruner.pruner_state = state
             pruner.run()
 
-            if pruner.last_snapshot is None or pruner.last_model is None:
+            if pruner.last_snapshot is None:
                 continue
 
             snap = pruner.last_snapshot
@@ -201,6 +200,9 @@ class SearchIterator(BaseIterator):
         ctx.restore_working_state(best_working_state)
         ctx.commit()
 
+        best_pruner.last_model = copy.deepcopy(ctx.model)
+        best_pruner.last_pruning_state = copy.deepcopy(ctx.current_pruning_state)
+
         self.step_index += 1
         self.last_step = PrunerStep(step_index=self.step_index, shortname=best_pruner.shortname)
 
@@ -221,17 +223,11 @@ class SearchIterator(BaseIterator):
     ) -> float:
         kl_values: List[float] = []
 
-        for inner_runtime, base_fold_output in zip(
-            ctx.active_working_outer_fold_runtime.inner_runtimes,
-            self.baseline_output,
-        ):
-            y_proba_new = np.asarray(
-                ctx.predict_for_quality(inner_runtime.model, inner_runtime.inner_fold.valid_fold.X),
-                dtype=float,
-            )
+        new_outputs = ctx.predict_all_inner_val_outputs(use_working_state=True)
 
+        for y_proba_new, base_fold_output in zip(new_outputs, self.baseline_output):
             p = np.clip(base_fold_output, eps, 1.0)
-            q = np.clip(y_proba_new, eps, 1.0)
+            q = np.clip(np.asarray(y_proba_new, dtype=float), eps, 1.0)
 
             kl_per_sample = np.sum(p * np.log(p / q), axis=1)
             kl_values.append(float(np.mean(kl_per_sample)))

@@ -74,6 +74,8 @@ class PrunerPipeline:
             self.prepruner.run()
 
             ctx.commit()
+            self.prepruner.last_model = copy.deepcopy(ctx.model)
+            self.prepruner.last_pruning_state = copy.deepcopy(ctx.current_pruning_state)
 
             self.steps.append(self.prepruner)
 
@@ -96,17 +98,13 @@ class PrunerPipeline:
             if on_step_finished is not None:
                 on_step_finished(self, self.prepruner, global_step, outer_fold_idx)
 
-            if isinstance(self.prepruner, TransformerBlockPruner):
-                for block in self.prepruner.blocks:
-                    if block.success and block.snapshot is not None and block.model is not None:
-                        global_step += 1
-            else:
-                global_step += 1
+            global_step += self.prepruner.get_step_increment()
 
         print("Start pipeline loop")
         while True:
             pruner = self.iterator.next(ctx)
             if pruner is None:
+                print("pruner was none in pipeline")
                 break
 
             self.steps.append(pruner)
@@ -130,12 +128,7 @@ class PrunerPipeline:
             if on_step_finished is not None:
                 on_step_finished(self, pruner, global_step, outer_fold_idx)
 
-            if isinstance(pruner, TransformerBlockPruner):
-                for block in pruner.blocks:
-                    if block.success and block.snapshot is not None and block.model is not None:
-                        global_step += 1
-            else:
-                global_step += 1
+            global_step += pruner.get_step_increment()
 
         ctx.reset_working_to_base()
 

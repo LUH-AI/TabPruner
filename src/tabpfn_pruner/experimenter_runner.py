@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict
 from typing import Any, Dict, Optional
 
@@ -98,6 +99,61 @@ class ExperimenterRunner:
 
         return False
 
+    def _is_retryable_db_error(self, exc: Exception) -> bool:
+        msg = str(exc).lower()
+
+        retry_markers = [
+            "timeout",
+            "timed out",
+            "lock wait timeout",
+            "deadlock",
+            "lost connection",
+            "server has gone away",
+            "connection refused",
+            "connection aborted",
+            "connection reset",
+            "operationalerror",
+            "interfaceerror",
+            "could not connect",
+            "too many connections",
+        ]
+
+        return any(marker in msg for marker in retry_markers)
+
+    def _retry_db_call(
+        self,
+        fn,
+        *args,
+        label: str,
+        max_attempts: int = 5,
+        sleep_seconds: float = 2.0,
+        **kwargs,
+    ) -> bool:
+        for attempt in range(1, max_attempts + 1):
+            try:
+                fn(*args, **kwargs)
+                return True
+            except Exception as e:
+                retryable = self._is_retryable_db_error(e)
+
+                if not retryable:
+                    print(f"[DB][{label}] Nicht-retrybarer Fehler: {e}")
+                    return False
+
+                if attempt >= max_attempts:
+                    print(
+                        f"[DB][{label}] Nach {max_attempts} Versuchen nicht gespeichert: {e}"
+                    )
+                    return False
+
+                print(
+                    f"[DB][{label}] Versuch {attempt}/{max_attempts} fehlgeschlagen: {e} | "
+                    f"neuer Versuch in {sleep_seconds:.1f}s"
+                )
+                time.sleep(sleep_seconds)
+
+        return False
+
     def _save_skipped_results(self) -> None:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
@@ -112,20 +168,24 @@ class ExperimenterRunner:
             task = OpenMLTaskBuilder().build_task(self.cfg.openml_task_id)
             task_type = task.dataset_type
 
-        self.result_processor.process_results({
-            "final_mode": self.cfg.mode,
-            "final_tabarena_suite_id": self.cfg.tabarena_suite_id,
-            "final_target_col": self.cfg.target_col,
-            "final_metric_cl": self.cfg.metric_cl,
-            "final_metric_reg": self.cfg.metric_reg,
-            "final_task_type": task_type,
-            "final_openml_dataset_id": self.cfg.openml_dataset_id,
-            "final_openml_dataset_name": meta["dataset_name"],
-            "final_Q_test": None,
-            "final_infer_time_test_s": None,
-            "final_iterations_done": 0,
-            "final_skipped": 1,
-        })
+        self._retry_db_call(
+            self.result_processor.process_results,
+            {
+                "final_mode": self.cfg.mode,
+                "final_tabarena_suite_id": self.cfg.tabarena_suite_id,
+                "final_target_col": self.cfg.target_col,
+                "final_metric_cl": self.cfg.metric_cl,
+                "final_metric_reg": self.cfg.metric_reg,
+                "final_task_type": task_type,
+                "final_openml_dataset_id": self.cfg.openml_dataset_id,
+                "final_openml_dataset_name": meta["dataset_name"],
+                "final_Q_test": None,
+                "final_infer_time_test_s": None,
+                "final_iterations_done": 0,
+                "final_skipped": 1,
+            },
+            label="process_results/skipped",
+        )
 
     def _save_run_results(self) -> None:
         if self.cfg is None or self.run_executer is None:
@@ -140,20 +200,24 @@ class ExperimenterRunner:
         final_snap = last_pipeline.final_snap
         iterations_done = len(last_pipeline.steps)
 
-        self.result_processor.process_results({
-            "final_mode": self.cfg.mode,
-            "final_tabarena_suite_id": self.cfg.tabarena_suite_id,
-            "final_target_col": self.cfg.target_col,
-            "final_metric_cl": self.cfg.metric_cl,
-            "final_metric_reg": self.cfg.metric_reg,
-            "final_task_type": self.run_executer.ctx.dataset.dataset_type,
-            "final_openml_dataset_id": self.run_executer.ctx.dataset.dataset_id,
-            "final_openml_dataset_name": self.run_executer.ctx.dataset.dataset_name,
-            "final_Q_test": final_snap.Q_test,
-            "final_infer_time_test_s": final_snap.t_infer_test,
-            "final_iterations_done": iterations_done,
-            "final_skipped": 0,
-        })
+        self._retry_db_call(
+            self.result_processor.process_results,
+            {
+                "final_mode": self.cfg.mode,
+                "final_tabarena_suite_id": self.cfg.tabarena_suite_id,
+                "final_target_col": self.cfg.target_col,
+                "final_metric_cl": self.cfg.metric_cl,
+                "final_metric_reg": self.cfg.metric_reg,
+                "final_task_type": self.run_executer.ctx.dataset.dataset_type,
+                "final_openml_dataset_id": self.run_executer.ctx.dataset.dataset_id,
+                "final_openml_dataset_name": self.run_executer.ctx.dataset.dataset_name,
+                "final_Q_test": final_snap.Q_test,
+                "final_infer_time_test_s": final_snap.t_infer_test,
+                "final_iterations_done": iterations_done,
+                "final_skipped": 0,
+            },
+            label="process_results/final",
+        )
 
     def _on_pipeline_step_finished(
         self,
@@ -213,29 +277,33 @@ class ExperimenterRunner:
         outer_fold_idx: int,
         meta: Dict[str, Any],
     ) -> None:
-        self.result_processor.process_logs({
-            "pipeline_steps": {
-                "step": global_step,
-                "kind": kind,
-                "weights_abs": snap.weights_abs,
-                "weights_prunable": snap.weights_prunable,
-                "structs_abs": snap.structs_abs,
-                "structs_prunable": snap.structs_prunable,
-                "weights_active_abs": snap.weights_active_abs,
-                "structs_active_abs": snap.structs_active_abs,
-                "t_infer_val": snap.t_infer_val,
-                "Q_val": snap.Q_val,
-                "t_infer_test": snap.t_infer_test,
-                "Q_test": snap.Q_test,
-                "memory_bytes_raw": snap.bytes_raw,
-                "memory_bytes_sparsity": snap.bytes_sparsity,
-                "memory_bytes_raw_zip": snap.bytes_raw_zip,
-                "memory_bytes_sparsity_zip": snap.bytes_sparsity_zip,
-                "ram_val_before_bytes": snap.ram_val_before_bytes,
-                "ram_val_peak_bytes": snap.ram_val_peak_bytes,
-                "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
-                "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
-                "outer_fold_idx": outer_fold_idx,
-                "meta": json.dumps(meta),
-            }
-        })
+        self._retry_db_call(
+            self.result_processor.process_logs,
+            {
+                "pipeline_steps": {
+                    "step": global_step,
+                    "kind": kind,
+                    "weights_abs": snap.weights_abs,
+                    "weights_prunable": snap.weights_prunable,
+                    "structs_abs": snap.structs_abs,
+                    "structs_prunable": snap.structs_prunable,
+                    "weights_active_abs": snap.weights_active_abs,
+                    "structs_active_abs": snap.structs_active_abs,
+                    "t_infer_val": snap.t_infer_val,
+                    "Q_val": snap.Q_val,
+                    "t_infer_test": snap.t_infer_test,
+                    "Q_test": snap.Q_test,
+                    "memory_bytes_raw": snap.bytes_raw,
+                    "memory_bytes_sparsity": snap.bytes_sparsity,
+                    "memory_bytes_raw_zip": snap.bytes_raw_zip,
+                    "memory_bytes_sparsity_zip": snap.bytes_sparsity_zip,
+                    "ram_val_before_bytes": snap.ram_val_before_bytes,
+                    "ram_val_peak_bytes": snap.ram_val_peak_bytes,
+                    "vram_alloc_val_before_bytes": snap.vram_alloc_val_before_bytes,
+                    "vram_alloc_val_peak_bytes": snap.vram_alloc_val_peak_bytes,
+                    "outer_fold_idx": outer_fold_idx,
+                    "meta": json.dumps(meta),
+                }
+            },
+            label=f"process_logs/{kind}/step_{global_step}",
+        )

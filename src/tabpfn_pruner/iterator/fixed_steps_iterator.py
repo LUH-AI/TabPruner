@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import Optional, Sequence
 
 from context.base_context import BaseContext, ModelSnapshot
@@ -15,8 +16,6 @@ class FixedStepsIterator(BaseIterator):
     """
     This iterator is repeatedly conducting the same pruner until no further pruning is possible.
     After that, the next pruner starts in the list.
-    This repeats until no pruner of the list can prune anymore.
-    This list can cycle.
     """
 
     def __init__(
@@ -68,7 +67,7 @@ class FixedStepsIterator(BaseIterator):
             short = self.order[self._order_idx]
 
             ctx.reset_working_to_base()
-            base_nz = int(ctx.get_current_weights_active_abs())
+            base_nz = int(ctx.get_current_weights_active_abs(model=ctx.model))
 
             pruner: BasePruner = self._factory.create(short)
             state: PrunerState = self.pruner_state_manager.get_state(pruner.shortname)
@@ -82,7 +81,7 @@ class FixedStepsIterator(BaseIterator):
 
             snap: Optional[ModelSnapshot] = pruner.last_snapshot
 
-            if pruner.last_model is None or snap is None:
+            if snap is None:
                 self._order_idx += 1
                 continue
 
@@ -97,6 +96,10 @@ class FixedStepsIterator(BaseIterator):
                 continue
 
             ctx.commit()
+
+            pruner.last_model = copy.deepcopy(ctx.model)
+            pruner.last_pruning_state = copy.deepcopy(ctx.current_pruning_state)
+
             self._cycle_changed = True
 
             self.step_index += 1

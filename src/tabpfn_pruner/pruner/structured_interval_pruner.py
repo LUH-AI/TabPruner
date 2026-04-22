@@ -1,10 +1,9 @@
 from typing import Tuple, cast, Any
 
 import torch
-import torch.nn as nn
 
 from constants import PrunerName
-from context.base_context import BaseContext, StructView, PrunableView
+from context.base_context import ActiveMLPState, ActivePruningState, BaseContext, StructView, PrunableView
 from pruner.base_interval_pruner import BaseIntervalPruner
 from pruner.explorer import Interval
 
@@ -28,15 +27,30 @@ class StructuredIntervalPruner(BaseIntervalPruner):
 
         return k_start, k_end
 
-    def set_prunable_view(self, model: Any) -> PrunableView:
+    @staticmethod
+    def _find_mlp_state(
+        pruning_state: ActivePruningState,
+        mlp_path: str,
+    ) -> ActiveMLPState:
+        for block_state in pruning_state.blocks:
+            for mlp_state in block_state.mlps:
+                if mlp_state.path == mlp_path:
+                    return mlp_state
+
+        raise RuntimeError(f"Kein ActiveMLPState für Pfad gefunden: {mlp_path}")
+
+    def set_prunable_view(self) -> PrunableView:
         assert self.run_seed is not None
-        return self.ctx.get_active_structs(model=model, seed=int(self.run_seed))
+        return self.ctx.get_active_structs(seed=int(self.run_seed))
 
     def get_num_active(self, view: PrunableView) -> int:
         struct_view = cast(StructView, view)
         return int(len(struct_view.active_structs))
 
     def apply_interval(self, model: Any, view: PrunableView, interval: Interval) -> int:
+        if self.ctx.current_pruning_state is None:
+            raise RuntimeError("working_state is not initialized.")
+
         struct_view = cast(StructView, view)
         active_structs = struct_view.active_structs
 
@@ -53,37 +67,36 @@ class StructuredIntervalPruner(BaseIntervalPruner):
         if not selected_structs:
             return 0
 
-        rows_by_module: dict[nn.Linear, set[int]] = {}
+        rows_by_path: dict[str, set[int]] = {}
 
-        for module, row_idx in selected_structs:
-            if not isinstance(module, nn.Linear):
-                continue
-            rows_by_module.setdefault(module, set()).add(int(row_idx))
+        for mlp_path, row_idx in selected_structs:
+            rows_by_path.setdefault(mlp_path, set()).add(int(row_idx))
 
-        if not rows_by_module:
+        if not rows_by_path:
             return 0
 
         pruned_rows_new = 0
+        pruning_state = self.ctx.current_pruning_state
 
-        with torch.no_grad():
-            for module, rows_set in rows_by_module.items():
-                if not rows_set:
-                    continue
+        for mlp_path, rows_set in rows_by_path.items():
+            if not rows_set:
+                continue
 
-                rows = sorted(rows_set)
-                rows_t = torch.tensor(rows, device=module.weight.device, dtype=torch.long)
+            mlp_state = self._find_mlp_state(
+                pruning_state=pruning_state,
+                mlp_path=mlp_path,
+            )
 
-                weight = module.weight
-                row_was_active = (weight.index_select(0, rows_t).reshape(len(rows), -1) != 0).any(dim=1)
+            mask = mlp_state.mask
+            if not isinstance(mask, torch.Tensor):
+                continue
 
-                if module.bias is not None:
-                    row_was_active = row_was_active | (module.bias.index_select(0, rows_t) != 0)
+            rows = sorted(rows_set)
+            rows_t = torch.tensor(rows, dtype=torch.long, device=mask.device)
 
-                pruned_rows_new += int(row_was_active.sum().item())
+            row_was_active = (mask.index_select(0, rows_t).reshape(len(rows), -1) != 0).any(dim=1)
+            pruned_rows_new += int(row_was_active.sum().item())
 
-                module.weight.index_fill_(0, rows_t, 0)
-
-                if module.bias is not None:
-                    module.bias.index_fill_(0, rows_t, 0)
+            mask.index_fill_(0, rows_t, 0)
 
         return int(pruned_rows_new)

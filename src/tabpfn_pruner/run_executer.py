@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Callable, List, Optional, Tuple
 
 from cli import CLI
@@ -25,6 +26,7 @@ class RunExecuter:
         self.pipelines: List[Tuple[int, PrunerPipeline]] = []
         self.io: RunIO
         self.ctx: BaseContext
+        self._save_threads: List[threading.Thread] = []
 
     def _compute_qt_abs(self, base_quality_result: QualityResult, qt_pct: float) -> float:
         qt_factor = qt_pct / 100.0
@@ -61,6 +63,11 @@ class RunExecuter:
 
         return [runner_outer_fold]
 
+    def _join_save_threads(self) -> None:
+        for th in self._save_threads:
+            th.join()
+        self._save_threads.clear()
+
     def run(
         self,
         cfg: RunConfig,
@@ -74,6 +81,7 @@ class RunExecuter:
         self.io = RunIO()
         self.io.create_run_dir()
         self.pipelines = []
+        self._save_threads = []
 
         print(cfg)
 
@@ -124,34 +132,44 @@ class RunExecuter:
                     global_step: int,
                     outer_fold_idx: int,
                 ) -> None:
-                    self.io.save_pipeline_step(
-                        cfg=cfg,
-                        pipeline=pipeline_obj,
-                        pruner=pruner,
-                        global_step=global_step,
-                        outer_fold_idx=outer_fold_idx,
-                    )
-
-                    if on_step_finished is not None:
-                        on_step_finished(
+                    def worker() -> None:
+                        self.io.save_pipeline_step(
+                            cfg=cfg,
                             pipeline=pipeline_obj,
                             pruner=pruner,
                             global_step=global_step,
                             outer_fold_idx=outer_fold_idx,
                         )
 
-                pipeline.run(
-                    ctx=self.ctx,
-                    outer_fold_idx=outer_idx,
-                    on_step_finished=handle_step_finished,
-                )
+                        if on_step_finished is not None:
+                            on_step_finished(
+                                pipeline=pipeline_obj,
+                                pruner=pruner,
+                                global_step=global_step,
+                                outer_fold_idx=outer_fold_idx,
+                            )
 
-                self.io.save_runner_config(cfg, pipeline, outer_idx)
-                self.io.save_final_model(pipeline, outer_idx)
+                    th = threading.Thread(target=worker)
+                    th.start()
+                    self._save_threads.append(th)
 
-                self.pipeline = pipeline
-                self.pipelines.append((outer_idx, pipeline))
+                try:
+                    pipeline.run(
+                        ctx=self.ctx,
+                        outer_fold_idx=outer_idx,
+                        on_step_finished=handle_step_finished,
+                    )
 
-                pipeline.clear_models()
+                    self.io.save_runner_config(cfg, pipeline, outer_idx)
+                    self.io.save_final_model(pipeline, outer_idx)
 
-                print(f"[RUN] outer_fold={outer_idx} done")
+                    self.pipeline = pipeline
+                    self.pipelines.append((outer_idx, pipeline))
+
+                    self._join_save_threads()
+                    pipeline.clear_models()
+
+                    print(f"[RUN] outer_fold={outer_idx} done")
+
+                finally:
+                    self._join_save_threads()

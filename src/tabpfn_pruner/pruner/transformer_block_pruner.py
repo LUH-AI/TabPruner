@@ -9,7 +9,6 @@ import torch.nn as nn
 from constants import PrunerName
 from context.base_context import ActivePruningState, BaseContext, ModelSnapshot
 from pruner.base_pruner import BasePruner
-from pruner.passthrough_bock import BasePassthroughBlock
 from pruner.pruner_step import PrunerStep, TransformerBlockPrunerStep
 
 
@@ -44,6 +43,14 @@ class TransformerBlockPruner(BasePruner):
             total += param.numel()
         return int(total)
 
+    def _materialize_model_from_current_state(self) -> Any:
+        model = copy.deepcopy(self.ctx.model)
+        self.ctx.run_fast_pruning(
+            pruning_state=self.ctx.current_pruning_state,
+            model=model,
+        )
+        return model
+
     def get_pruner_step(self, step_index: int) -> TransformerBlockPrunerStep:
         return TransformerBlockPrunerStep(
             step_index=step_index,
@@ -63,35 +70,33 @@ class TransformerBlockPruner(BasePruner):
         print(f"[{self.shortname}] Prüfreihenfolge: {order}")
 
         for i in order:
-            current_ref_blocks = self.ctx.get_transformer_blocks().container
+            if self.ctx.current_pruning_state is None:
+                raise RuntimeError("working_state is not initialized.")
 
-            if i < 0 or i >= len(current_ref_blocks):
+            if i < 0 or i >= len(self.ctx.current_pruning_state.blocks):
                 print(f"[{self.shortname}] skip invalid idx={i}")
                 continue
 
-            if isinstance(current_ref_blocks[i], BasePassthroughBlock):
-                print(f"[{self.shortname}] skip already-passthrough idx={i}")
+            current_block_state = self.ctx.current_pruning_state.blocks[i]
+            if current_block_state.removed:
+                print(f"[{self.shortname}] skip already-removed idx={i}")
                 continue
 
             cand = self.blocks[i]
-            cand.block_params = self._count_module_params(current_ref_blocks[i])
+            cand.block_params = self._count_module_params(blocks[i])
             cand.tested = True
 
             working_before = self.ctx.capture_working_state()
-            base_nz = int(self.ctx.get_current_weights_active_abs())
 
-            def apply_pruning(model: Any, block_idx: int = i) -> None:
-                block_view = self.ctx.get_transformer_blocks(model)
-                model_blocks = block_view.container
-
-                if block_idx < 0 or block_idx >= len(model_blocks):
+            def apply_pruning(state: ActivePruningState, block_idx: int = i) -> None:
+                if block_idx < 0 or block_idx >= len(state.blocks):
                     return
 
-                if isinstance(model_blocks[block_idx], BasePassthroughBlock):
+                block_state = state.blocks[block_idx]
+                if block_state.removed:
                     return
 
-                original = model_blocks[block_idx]
-                model_blocks[block_idx] = self.ctx.get_passthrough_block(template=original)
+                block_state.removed = True
 
             snap = self.ctx.prune(
                 apply_pruning=apply_pruning,
@@ -102,9 +107,8 @@ class TransformerBlockPruner(BasePruner):
 
             cand_Q_val = float(snap.Q_val)
             cand_t_val = float(snap.t_infer_val)
-            cand_nz = int(snap.weights_active_abs)
 
-            success = self.ctx.satisfy_qt(cand_Q_val, self.qt_abs) and cand_nz < base_nz
+            success = self.ctx.satisfy_qt(cand_Q_val, self.qt_abs)
             cand.success = success
 
             if self.ctx.is_higher_better():
@@ -115,8 +119,8 @@ class TransformerBlockPruner(BasePruner):
                 fail_op = ">"
 
             if cand.success:
-                cand.model = copy.deepcopy(self.ctx.model)
                 cand.pruning_state = copy.deepcopy(self.ctx.current_pruning_state)
+                cand.model = self._materialize_model_from_current_state()
 
                 print(
                     f"[{self.shortname}] REMOVE {i} | params={cand.block_params} | "
@@ -136,7 +140,7 @@ class TransformerBlockPruner(BasePruner):
         final_snapshot = self.ctx._measure_snapshot_for_current_working_state()
 
         self._set_last(
-            model=copy.deepcopy(self.ctx.model),
+            model=None,
             pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
             snapshot=final_snapshot,
         )
@@ -149,44 +153,45 @@ class TransformerBlockPruner(BasePruner):
 
         removed = sorted({int(i) for i in (step.removed_indices or [])})
 
-        self.blocks = [TransformerBlockCandidate(block_idx=i) for i in removed]
+        ref_block_view = self.ctx.get_transformer_blocks()
+        blocks = ref_block_view.container
+
+        self.blocks = [TransformerBlockCandidate(block_idx=i) for i in range(len(blocks))]
 
         for i in removed:
-            def apply_pruning(model: Any, block_idx: int = i) -> None:
-                block_view = self.ctx.get_transformer_blocks(model)
-                model_blocks = block_view.container
+            if self.ctx.current_pruning_state is None:
+                raise RuntimeError("working_state is not initialized.")
 
-                if block_idx < 0 or block_idx >= len(model_blocks):
+            if i < 0 or i >= len(self.ctx.current_pruning_state.blocks):
+                continue
+
+            def apply_pruning(state: ActivePruningState, block_idx: int = i) -> None:
+                if block_idx < 0 or block_idx >= len(state.blocks):
                     return
-
-                if isinstance(model_blocks[block_idx], BasePassthroughBlock):
-                    return
-
-                original = model_blocks[block_idx]
-                model_blocks[block_idx] = self.ctx.get_passthrough_block(template=original)
+                state.blocks[block_idx].removed = True
 
             snap = self.ctx.prune(
                 apply_pruning=apply_pruning,
             )
 
-            cand = TransformerBlockCandidate(
-                block_idx=i,
-                tested=True,
-                success=True,
-                metric=self.ctx.metric,
-                snapshot=snap,
-                model=copy.deepcopy(self.ctx.model),
-                pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
-            )
-            cand.block_params = 0
-            self.blocks.append(cand)
+            cand = self.blocks[i]
+            cand.tested = True
+            cand.success = True
+            cand.metric = self.ctx.metric
+            cand.snapshot = snap
+            cand.pruning_state = copy.deepcopy(self.ctx.current_pruning_state)
+            cand.model = self._materialize_model_from_current_state()
+            cand.block_params = self._count_module_params(blocks[i])
 
         final_snapshot = self.ctx._measure_snapshot_for_current_working_state()
 
         self._set_last(
-            model=copy.deepcopy(self.ctx.model),
+            model=None,
             pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
             snapshot=final_snapshot,
         )
 
         return self
+
+    def get_step_increment(self) -> int:
+        return sum(1 for block in self.blocks if block.success)

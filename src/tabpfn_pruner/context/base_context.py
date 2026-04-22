@@ -11,8 +11,6 @@ from typing import Any, Callable, List, Optional, Tuple, TypeVar, Union
 import numpy as np
 import pandas as pd
 import psutil
-from tabpfn import TabPFNClassifier
-from tabpfn.constants import ModelVersion
 import torch
 import torch.nn as nn
 from sklearn.metrics import accuracy_score, f1_score, log_loss, mean_absolute_error, mean_squared_error, roc_auc_score
@@ -27,7 +25,7 @@ T = TypeVar("T")
 @dataclass
 class ContextState:
     outer_fold_runtimes: List[OuterFoldRuntime]
-    pruning_state: Optional[ActivePruningState]
+    pruning_state: List[Optional[ActivePruningState]]
 
 
 @dataclass
@@ -84,14 +82,14 @@ class PrunableView:
 
 @dataclass
 class WeightView(PrunableView):
-    params_to_prune: List[Tuple[nn.Module, str]]
+    params_to_prune: List[str]
     numels_per_param: List[int]
     active_indices: torch.Tensor
 
 
 @dataclass
 class StructView(PrunableView):
-    active_structs: List[Tuple[nn.Linear, int]]
+    active_structs: List[Tuple[str, int]]
 
 
 @dataclass
@@ -149,52 +147,59 @@ class BaseContext(ABC):
     average: str = QTAverage.MACRO
     active_outer_fold_idx: int = 0
     base_state: Optional[ContextState] = field(default=None, init=False, repr=False)
-    working_state: Optional[ContextState] = field(default=None, init=False, repr=False)
+    working_state: Optional[ActivePruningState] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        initial_pruning_state = self.capture_current_pruning_state(model=self.outer_fold_runtimes[self.active_outer_fold_idx].outer_model)
+        outer_fold_runtimes_copy = copy.deepcopy(self.outer_fold_runtimes)
+
+        pruning_states: List[Optional[ActivePruningState]] = []
+
+        for outer_runtime in outer_fold_runtimes_copy:
+            initial_pruning_state = self.capture_current_pruning_state(
+                model=outer_runtime.outer_model
+            )
+            pruning_states.append(copy.deepcopy(initial_pruning_state))
 
         self.base_state = ContextState(
-            outer_fold_runtimes=copy.deepcopy(self.outer_fold_runtimes),
-            pruning_state=copy.deepcopy(initial_pruning_state),
-        )
-        self.working_state = ContextState(
-            outer_fold_runtimes=copy.deepcopy(self.outer_fold_runtimes),
-            pruning_state=copy.deepcopy(initial_pruning_state),
+            outer_fold_runtimes=outer_fold_runtimes_copy,
+            pruning_state=pruning_states,
         )
 
-    @property
-    def active_working_outer_fold_runtime(self) -> OuterFoldRuntime:
-        if self.working_state is None:
-            raise RuntimeError("working_state is not initialized.")
-        return self.working_state.outer_fold_runtimes[self.active_outer_fold_idx]
+        self.working_state = copy.deepcopy(self.active_outer_pruning_state)
 
     @property
-    def active_base_outer_fold_runtime(self) -> OuterFoldRuntime:
+    def active_outer_fold_runtime(self) -> OuterFoldRuntime:
         if self.base_state is None:
             raise RuntimeError("base_state is not initialized.")
         return self.base_state.outer_fold_runtimes[self.active_outer_fold_idx]
 
     @property
+    def active_outer_pruning_state(self) -> ActivePruningState:
+        if self.base_state is None:
+            raise RuntimeError("base_state is not initialized.")
+
+        state = self.base_state.pruning_state[self.active_outer_fold_idx]
+        if state is None:
+            raise RuntimeError("active outer pruning state is not initialized.")
+
+        return state
+
+    @property
     def current_pruning_state(self) -> Optional[ActivePruningState]:
-        if self.working_state is None:
-            return None
-        return self.working_state.pruning_state
+        return self.working_state
 
     @current_pruning_state.setter
     def current_pruning_state(self, value: Optional[ActivePruningState]) -> None:
-        if self.working_state is None:
-            raise RuntimeError("working_state is not initialized.")
-        self.working_state.pruning_state = value
+        self.working_state = value
 
     @property
     @abstractmethod
     def context_name(self) -> str:
         raise NotImplementedError
-    
+
     @property
     def model(self) -> Any:
-        return self.active_working_outer_fold_runtime.outer_model
+        return self.active_outer_fold_runtime.outer_model
 
     @abstractmethod
     def predict_for_quality(self, model: Any, X: pd.DataFrame) -> np.ndarray:
@@ -203,7 +208,7 @@ class BaseContext(ABC):
     @abstractmethod
     def find_backbone(self, model: Optional[Any] = None) -> nn.Module:
         raise NotImplementedError
-    
+
     @abstractmethod
     def capture_current_pruning_state(self, model: Optional[Any] = None) -> ActivePruningState:
         raise NotImplementedError
@@ -215,7 +220,23 @@ class BaseContext(ABC):
         model: Optional[Any] = None,
     ) -> None:
         raise NotImplementedError
-    
+
+    @abstractmethod
+    def backup_materialization(
+        self,
+        pruning_state: Optional[ActivePruningState],
+        model: Optional[Any] = None,
+    ) -> Any:
+        raise NotImplementedError
+
+    @abstractmethod
+    def restore_materialization(
+        self,
+        backup: Any,
+        model: Optional[Any] = None,
+    ) -> None:
+        raise NotImplementedError
+
     @abstractmethod
     def has_initialized_backbone(self, model: Optional[Any] = None) -> bool:
         raise NotImplementedError
@@ -275,41 +296,102 @@ class BaseContext(ABC):
     @abstractmethod
     def print_prunable_overview(self, model: Optional[Any] = None) -> None:
         raise NotImplementedError
-    
+
+    def _iter_eval_models(self) -> List[Any]:
+        active_outer = self.active_outer_fold_runtime
+        models: List[Any] = [inner_runtime.model for inner_runtime in active_outer.inner_runtimes]
+        models.append(active_outer.outer_model)
+        return models
+
+    def _get_pruning_state_for_eval(
+        self,
+        *,
+        use_working_state: bool,
+    ) -> Optional[ActivePruningState]:
+        if use_working_state:
+            if self.working_state is None:
+                raise RuntimeError("working_state is not initialized.")
+            return self.working_state
+
+        if self.base_state is None:
+            raise RuntimeError("base_state is not initialized.")
+        return self.active_outer_pruning_state
+
+    def _materialize_pruning_state_temporarily(
+        self,
+        *,
+        pruning_state: Optional[ActivePruningState],
+        models: List[Any],
+    ) -> List[Tuple[Any, Any]]:
+        backups: List[Tuple[Any, Any]] = []
+
+        for model in models:
+            backup = self.backup_materialization(
+                pruning_state=pruning_state,
+                model=model,
+            )
+            backups.append((model, backup))
+
+        for model in models:
+            self.run_fast_pruning(
+                pruning_state=pruning_state,
+                model=model,
+            )
+
+        return backups
+
+    def _restore_materialized_models(
+        self,
+        backups: List[Tuple[Any, Any]],
+    ) -> None:
+        for model, backup in backups:
+            self.restore_materialization(
+                backup=backup,
+                model=model,
+            )
+
     def reset_working_to_base(self) -> None:
         if self.base_state is None:
             raise RuntimeError("base_state is not initialized.")
 
-        self.working_state = ContextState(
-            outer_fold_runtimes=copy.deepcopy(self.base_state.outer_fold_runtimes),
-            pruning_state=copy.deepcopy(self.base_state.pruning_state),
-        )
+        self.working_state = copy.deepcopy(self.active_outer_pruning_state)
 
-    def restore_working_state(self, state: ContextState) -> None:
+
+    def restore_working_state(self, state: ActivePruningState) -> None:
         if state is None:
             raise ValueError("state must not be None")
 
-        self.working_state = ContextState(
-            outer_fold_runtimes=copy.deepcopy(state.outer_fold_runtimes),
-            pruning_state=copy.deepcopy(state.pruning_state),
-        )
+        self.working_state = copy.deepcopy(state)
 
-    def capture_working_state(self) -> ContextState:
+
+    def capture_working_state(self) -> ActivePruningState:
         if self.working_state is None:
             raise RuntimeError("working_state is not initialized.")
 
-        return ContextState(
-            outer_fold_runtimes=copy.deepcopy(self.working_state.outer_fold_runtimes),
-            pruning_state=copy.deepcopy(self.working_state.pruning_state),
-        )
+        out = copy.deepcopy(self.working_state)
+
+        return out
 
     def commit(self) -> None:
+        if self.base_state is None:
+            raise RuntimeError("base_state is not initialized.")
         if self.working_state is None:
             raise RuntimeError("working_state is not initialized.")
 
-        self.base_state = ContextState(
-            outer_fold_runtimes=copy.deepcopy(self.working_state.outer_fold_runtimes),
-            pruning_state=copy.deepcopy(self.working_state.pruning_state),
+        self.base_state.pruning_state[self.active_outer_fold_idx] = copy.deepcopy(self.working_state)
+
+        active_outer = self.base_state.outer_fold_runtimes[self.active_outer_fold_idx]
+        active_pruning_state = self.active_outer_pruning_state
+
+        for inner_runtime in active_outer.inner_runtimes:
+            self.run_fast_pruning(
+                pruning_state=active_pruning_state,
+                model=inner_runtime.model,
+            )
+
+        self.run_fast_pruning(
+            pruning_state=active_pruning_state,
+            model=active_outer.outer_model,
         )
 
     def _measure_snapshot_for_current_working_state(
@@ -320,7 +402,10 @@ class BaseContext(ABC):
         use_cuda = (str(self.device).lower() == "cuda") and torch.cuda.is_available()
 
         def _val_call() -> QualityResult:
-            return self.compute_quality(split=SplitName.VAL)
+            return self.compute_quality(
+                split=SplitName.VAL,
+                use_working_state=True,
+            )
 
         vram_before: Optional[int] = None
         if use_cuda:
@@ -339,14 +424,17 @@ class BaseContext(ABC):
         dt_test_val: Optional[float] = None
 
         if also_test:
-            q_test = self.compute_quality(split=SplitName.TEST)
+            q_test = self.compute_quality(
+                split=SplitName.TEST,
+                use_working_state=True,
+            )
             q_test_val = q_test.metric_value
             dt_test_val = q_test.duration_time
 
         return ModelSnapshot(
-            weights_abs=self.get_current_weights_abs(),
+            weights_abs=self.get_current_weights_abs(model=self.model),
+            structs_abs=self.get_current_structures_abs(model=self.model),
             weights_prunable=self.get_current_weights_prunable(),
-            structs_abs=self.get_current_structures_abs(),
             structs_prunable=self.get_current_structures_prunable(),
             weights_active_abs=self.get_current_weights_active_abs(),
             structs_active_abs=self.get_current_structures_active_abs(),
@@ -362,7 +450,7 @@ class BaseContext(ABC):
 
     def prune(
         self,
-        apply_pruning: Callable[[Any], None],
+        apply_pruning: Callable[[ActivePruningState], None],
         *,
         also_test: bool = True,
     ) -> ModelSnapshot:
@@ -372,12 +460,7 @@ class BaseContext(ABC):
         previous_working = self.capture_working_state()
 
         try:
-            for runtime in self.active_working_outer_fold_runtime.inner_runtimes:
-                apply_pruning(runtime.model)
-
-            apply_pruning(self.active_working_outer_fold_runtime.outer_model)
-
-            self.current_pruning_state = self.capture_current_pruning_state(model=self.model)
+            apply_pruning(self.working_state)
 
             snapshot = self._measure_snapshot_for_current_working_state(
                 also_test=also_test,
@@ -391,74 +474,103 @@ class BaseContext(ABC):
     def compute_quality(
         self,
         split: str = SplitName.VAL,
+        *,
+        use_working_state: bool = True,
     ) -> QualityResult:
         split_l = str(split).strip().lower()
+        pruning_state = self._get_pruning_state_for_eval(use_working_state=use_working_state)
+        active_outer = self.active_outer_fold_runtime
+        models = self._iter_eval_models()
+        backups = self._materialize_pruning_state_temporarily(
+            pruning_state=pruning_state,
+            models=models,
+        )
 
-        if split_l == SplitName.VAL:
-            quality_results: List[QualityResult] = []
-            total_inner = len(self.active_working_outer_fold_runtime.inner_runtimes)
+        try:
+            if split_l == SplitName.VAL:
+                quality_results: List[QualityResult] = []
+                total_inner = len(active_outer.inner_runtimes)
 
-            for idx, active_inner_fold_runtime in enumerate(
-                self.active_working_outer_fold_runtime.inner_runtimes,
+                for idx, inner_runtime in enumerate(
+                    active_outer.inner_runtimes,
+                    start=1,
+                ):
+                    result = self.compute_quality_on_fold_runtime(
+                        inner_runtime.inner_fold.valid_fold,
+                        inner_runtime.model,
+                    )
+                    quality_results.append(result)
+
+                    print(
+                        f"[EVAL][VAL] outer={self.active_outer_fold_idx} | "
+                        f"inner={idx}/{total_inner} | "
+                        f"{result.metric_name.upper()}={result.metric_value:.6f} | "
+                        f"t={result.duration_time:.4f}s"
+                    )
+
+                if not quality_results:
+                    raise ValueError("No inner folds available.")
+
+                mean_quality = float(np.mean([r.metric_value for r in quality_results]))
+                mean_duration = float(np.mean([r.duration_time for r in quality_results]))
+
+                if total_inner > 1:
+                    print(
+                        f"[EVAL][VAL] outer={self.active_outer_fold_idx} | "
+                        f"Mean {quality_results[0].metric_name.upper()}={mean_quality:.6f} | "
+                        f"Mean t={mean_duration:.4f}s | "
+                        f"weights prunable: {self.get_current_weights_prunable(model=active_outer.outer_model)}"
+                    )
+
+                return QualityResult(
+                    metric_name=quality_results[0].metric_name,
+                    metric_value=mean_quality,
+                    duration_time=mean_duration,
+                )
+
+            if split_l == SplitName.TEST:
+                return self.compute_quality_on_fold_runtime(
+                    active_outer.outer_fold.test_fold,
+                    active_outer.outer_model,
+                )
+
+            raise ValueError(f"split muss {SplitName.VAL!r} oder {SplitName.TEST!r} sein.")
+
+        finally:
+            self._restore_materialized_models(backups)
+
+    def predict_all_inner_val_outputs(
+        self,
+        *,
+        use_working_state: bool = True,
+    ) -> List[np.ndarray]:
+        pruning_state = self._get_pruning_state_for_eval(use_working_state=use_working_state)
+        active_outer = self.active_outer_fold_runtime
+        models = [inner_runtime.model for inner_runtime in active_outer.inner_runtimes]
+        backups = self._materialize_pruning_state_temporarily(
+            pruning_state=pruning_state,
+            models=models,
+        )
+
+        try:
+            outputs: List[np.ndarray] = []
+            total_inner = len(active_outer.inner_runtimes)
+
+            for idx, inner_runtime in enumerate(
+                active_outer.inner_runtimes,
                 start=1,
             ):
-                result = self.compute_quality_on_fold_runtime(
-                    active_inner_fold_runtime.inner_fold.valid_fold,
-                    active_inner_fold_runtime.model,
+                print(f"[PRED][VAL] outer={self.active_outer_fold_idx} | inner={idx}/{total_inner}")
+                y_out = self.predict_for_quality(
+                    inner_runtime.model,
+                    inner_runtime.inner_fold.valid_fold.X,
                 )
-                quality_results.append(result)
+                outputs.append(np.asarray(y_out, dtype=float))
 
-                print(
-                    f"[EVAL][VAL] outer={self.active_outer_fold_idx} | "
-                    f"inner={idx}/{total_inner} | "
-                    f"{result.metric_name.upper()}={result.metric_value:.6f} | "
-                    f"t={result.duration_time:.4f}s"
-                )
+            return outputs
 
-            if not quality_results:
-                raise ValueError("No inner folds available.")
-
-            mean_quality = float(np.mean([r.metric_value for r in quality_results]))
-            mean_duration = float(np.mean([r.duration_time for r in quality_results]))
-
-            if total_inner > 1:
-                print(
-                    f"[EVAL][VAL] outer={self.active_outer_fold_idx} | "
-                    f"Mean {quality_results[0].metric_name.upper()}={mean_quality:.6f} | "
-                    f"Mean t={mean_duration:.4f}s | "
-                    f"weights prunable: {self.get_current_weights_prunable()}"
-                )
-
-            return QualityResult(
-                metric_name=quality_results[0].metric_name,
-                metric_value=mean_quality,
-                duration_time=mean_duration,
-            )
-
-        if split_l == SplitName.TEST:
-            return self.compute_quality_on_fold_runtime(
-                self.active_working_outer_fold_runtime.outer_fold.test_fold,
-                self.active_working_outer_fold_runtime.outer_model,
-            )
-
-        raise ValueError(f"split muss {SplitName.VAL!r} oder {SplitName.TEST!r} sein.")
-
-    def predict_all_inner_val_outputs(self) -> List[np.ndarray]:
-        outputs: List[np.ndarray] = []
-        total_inner = len(self.active_working_outer_fold_runtime.inner_runtimes)
-
-        for idx, inner_fold_runtime in enumerate(
-            self.active_working_outer_fold_runtime.inner_runtimes,
-            start=1,
-        ):
-            print(f"[PRED][VAL] outer={self.active_outer_fold_idx} | inner={idx}/{total_inner}")
-            y_out = self.predict_for_quality(
-                inner_fold_runtime.model,
-                inner_fold_runtime.inner_fold.valid_fold.X,
-            )
-            outputs.append(np.asarray(y_out, dtype=float))
-
-        return outputs
+        finally:
+            self._restore_materialized_models(backups)
 
     def compute_quality_on_fold_runtime(
         self,

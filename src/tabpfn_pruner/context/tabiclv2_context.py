@@ -1,10 +1,9 @@
-# tabiclv2_context.py
 from __future__ import annotations
 
 import copy
 import re
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -40,7 +39,6 @@ class TabICLv2_Context(BaseContext):
                 return np.asarray(model.predict_proba(X))
             if self.dataset.dataset_type == DatasetType.REGRESSION:
                 return np.asarray(model.predict(X))
-
         raise RuntimeError("Kein unterstütztes TabICL-Modell gefunden.")
 
     def find_backbone(self, model: Optional[Any] = None) -> nn.Module:
@@ -125,7 +123,8 @@ class TabICLv2_Context(BaseContext):
             if not isinstance(module, nn.Linear):
                 continue
             if not re.fullmatch(
-                r"icl_predictor\.tf_icl\.blocks\.\d+\.(linear1|linear2)", name
+                r"icl_predictor\.tf_icl\.blocks\.\d+\.(linear1|linear2)",
+                name,
             ):
                 continue
             if not hasattr(module, "weight") or not isinstance(module.weight, torch.Tensor):
@@ -202,6 +201,95 @@ class TabICLv2_Context(BaseContext):
 
         return ActivePruningState(blocks=state_blocks)
 
+    def backup_materialization(
+        self,
+        pruning_state: Optional[ActivePruningState],
+        model: Optional[Any] = None,
+    ) -> dict:
+        if pruning_state is None:
+            return {
+                "blocks": {},
+                "tensors": {},
+            }
+
+        block_backups: Dict[int, nn.Module] = {}
+        tensor_backups: Dict[str, Dict[str, torch.Tensor]] = {}
+
+        block_view = self.get_transformer_blocks(model=model)
+        container = block_view.container
+
+        for block_state in pruning_state.blocks:
+            parts = block_state.path.split(".")
+            if len(parts) < 1:
+                raise RuntimeError(f"Ungültiger block path: {block_state.path}")
+
+            block_idx = int(parts[-1])
+
+            if block_state.removed:
+                if block_idx not in block_backups:
+                    block_backups[block_idx] = container[block_idx]
+                continue
+
+            for mlp_state in block_state.mlps:
+                mask = mlp_state.mask
+                if not isinstance(mask, torch.Tensor):
+                    continue
+
+                if torch.all(mask != 0):
+                    continue
+
+                if mlp_state.path in tensor_backups:
+                    continue
+
+                mlp_module = self._get_module_by_path(mlp_state.path, model=model)
+
+                if not isinstance(mlp_module, nn.Linear):
+                    raise RuntimeError(f"{mlp_state.path} ist kein nn.Linear.")
+
+                saved: Dict[str, torch.Tensor] = {
+                    "weight": mlp_module.weight.detach().clone()
+                }
+
+                if mlp_module.bias is not None:
+                    saved["bias"] = mlp_module.bias.detach().clone()
+
+                tensor_backups[mlp_state.path] = saved
+
+        return {
+            "blocks": block_backups,
+            "tensors": tensor_backups,
+        }
+
+    def restore_materialization(
+        self,
+        backup: Any,
+        model: Optional[Any] = None,
+    ) -> None:
+        if not backup:
+            return
+
+        block_backups = backup.get("blocks", {})
+        tensor_backups = backup.get("tensors", {})
+
+        if block_backups:
+            block_view = self.get_transformer_blocks(model=model)
+            container = block_view.container
+
+            for block_idx, original_block in block_backups.items():
+                container[int(block_idx)] = original_block
+
+        for path, saved in tensor_backups.items():
+            mlp_module = self._get_module_by_path(path, model=model)
+
+            if not isinstance(mlp_module, nn.Linear):
+                raise RuntimeError(f"{path} ist kein nn.Linear.")
+
+            with torch.no_grad():
+                mlp_module.weight.copy_(saved["weight"])
+
+                if mlp_module.bias is not None and "bias" in saved:
+                    mlp_module.bias.copy_(saved["bias"])
+
     def run_fast_pruning(
         self,
         pruning_state: Optional[ActivePruningState] = None,
@@ -254,6 +342,23 @@ class TabICLv2_Context(BaseContext):
 
         return int(row_active.sum().item())
 
+    def _count_active_outputs_from_mask(self, mask: torch.Tensor) -> int:
+        row_active = (mask.view(mask.size(0), -1) != 0).any(dim=1)
+        return int(row_active.sum().item())
+
+    def _iter_active_state_mlps(self) -> List[ActiveMLPState]:
+        if self.current_pruning_state is None:
+            raise RuntimeError("working_state is not initialized.")
+
+        mlps: List[ActiveMLPState] = []
+
+        for block_state in self.current_pruning_state.blocks:
+            if block_state.removed:
+                continue
+            mlps.extend(block_state.mlps)
+
+        return mlps
+
     def get_current_weights_abs(self, model: Optional[Any] = None) -> int:
         total = 0
         for param in self.find_backbone(model=model).parameters():
@@ -262,10 +367,21 @@ class TabICLv2_Context(BaseContext):
         return int(total)
 
     def get_current_weights_prunable(self, model: Optional[Any] = None) -> int:
+        if model is not None:
+            total = 0
+            with torch.no_grad():
+                for module in self.iter_prunable_linear_modules(model=model):
+                    total += int((module.weight != 0).sum().item())
+            return int(total)
+
         total = 0
         with torch.no_grad():
-            for module in self.iter_prunable_linear_modules(model=model):
-                total += int((module.weight != 0).sum().item())
+            for mlp_state in self._iter_active_state_mlps():
+                mask = mlp_state.mask
+                if not isinstance(mask, torch.Tensor):
+                    continue
+                total += int((mask != 0).sum().item())
+
         return int(total)
 
     def get_current_structures_abs(self, model: Optional[Any] = None) -> int:
@@ -275,26 +391,51 @@ class TabICLv2_Context(BaseContext):
         return int(total)
 
     def get_current_structures_prunable(self, model: Optional[Any] = None) -> int:
+        if model is not None:
+            total = 0
+            with torch.no_grad():
+                for module in self.iter_prunable_linear_modules(model=model):
+                    total += self._count_active_outputs(module)
+            return int(total)
+
         total = 0
         with torch.no_grad():
-            for module in self.iter_prunable_linear_modules(model=model):
-                total += self._count_active_outputs(module)
+            for mlp_state in self._iter_active_state_mlps():
+                mask = mlp_state.mask
+                if not isinstance(mask, torch.Tensor):
+                    continue
+                total += self._count_active_outputs_from_mask(mask)
+
         return int(total)
 
     def get_current_weights_active_abs(self, model: Optional[Any] = None) -> int:
-        total = 0
-        with torch.no_grad():
-            for param in self.find_backbone(model=model).parameters():
-                if param is not None:
-                    total += int((param != 0).sum().item())
-        return int(total)
+        if model is not None:
+            total = 0
+            with torch.no_grad():
+                for param in self.find_backbone(model=model).parameters():
+                    if param is not None:
+                        total += int((param != 0).sum().item())
+            return int(total)
+
+        base_active_total = self.get_current_weights_active_abs(model=self.model)
+        base_prunable_active = self.get_current_weights_prunable(model=self.model)
+        state_prunable_active = self.get_current_weights_prunable(model=None)
+
+        return int(base_active_total - base_prunable_active + state_prunable_active)
 
     def get_current_structures_active_abs(self, model: Optional[Any] = None) -> int:
-        total = 0
-        with torch.no_grad():
-            for module in self.iter_all_linear_modules(model=model):
-                total += self._count_active_outputs(module)
-        return int(total)
+        if model is not None:
+            total = 0
+            with torch.no_grad():
+                for module in self.iter_all_linear_modules(model=model):
+                    total += self._count_active_outputs(module)
+            return int(total)
+
+        base_active_total = self.get_current_structures_active_abs(model=self.model)
+        base_prunable_active = self.get_current_structures_prunable(model=self.model)
+        state_prunable_active = self.get_current_structures_prunable(model=None)
+
+        return int(base_active_total - base_prunable_active + state_prunable_active)
 
     def get_active_weights(
         self,
@@ -302,21 +443,28 @@ class TabICLv2_Context(BaseContext):
         seed: Optional[int] = None,
         model: Optional[Any] = None,
     ) -> WeightView:
-        params_to_prune: List[Tuple[nn.Module, str]] = []
+        if self.current_pruning_state is None:
+            raise RuntimeError("working_state is not initialized.")
+
+        params_to_prune: List[str] = []
         numels_per_param: List[int] = []
 
         total_elems = 0
-        for module in self.iter_prunable_linear_modules(model=model):
-            weight = getattr(module, "weight", None)
-            if not isinstance(weight, torch.Tensor):
-                continue
-            if weight.dim() <= 1:
+        for block_state in self.current_pruning_state.blocks:
+            if block_state.removed:
                 continue
 
-            params_to_prune.append((module, "weight"))
-            numel = int(weight.numel())
-            numels_per_param.append(numel)
-            total_elems += numel
+            for mlp_state in block_state.mlps:
+                mask = mlp_state.mask
+                if not isinstance(mask, torch.Tensor):
+                    continue
+                if mask.dim() <= 1:
+                    continue
+
+                params_to_prune.append(mlp_state.path)
+                numel = int(mask.numel())
+                numels_per_param.append(numel)
+                total_elems += numel
 
         if total_elems <= 0:
             return WeightView(
@@ -329,11 +477,21 @@ class TabICLv2_Context(BaseContext):
 
         offset = 0
         with torch.no_grad():
-            for (module, name), numel in zip(params_to_prune, numels_per_param):
-                weight = getattr(module, name).detach()
-                active_local = (weight != 0).view(-1).cpu()
-                active_global[offset: offset + numel] = active_local
-                offset += numel
+            for block_state in self.current_pruning_state.blocks:
+                if block_state.removed:
+                    continue
+
+                for mlp_state in block_state.mlps:
+                    mask = mlp_state.mask
+                    if not isinstance(mask, torch.Tensor):
+                        continue
+                    if mask.dim() <= 1:
+                        continue
+
+                    numel = int(mask.numel())
+                    active_local = (mask != 0).view(-1).cpu()
+                    active_global[offset: offset + numel] = active_local
+                    offset += numel
 
         active_indices = active_global.nonzero(as_tuple=False).view(-1).to(torch.long)
 
@@ -356,23 +514,26 @@ class TabICLv2_Context(BaseContext):
         seed: Optional[int] = None,
         model: Optional[Any] = None,
     ) -> StructView:
-        active_structs: List[Tuple[nn.Linear, int]] = []
+        if self.current_pruning_state is None:
+            raise RuntimeError("working_state is not initialized.")
+
+        active_structs: List[Tuple[str, int]] = []
 
         with torch.no_grad():
-            for module in self.iter_prunable_linear_modules(model=model):
-                weight = module.weight
-                mask = getattr(module, "weight_mask", None)
-                active_mask = mask if mask is not None else (weight != 0)
+            for block_state in self.current_pruning_state.blocks:
+                if block_state.removed:
+                    continue
 
-                row_active = (active_mask.view(weight.size(0), -1).sum(dim=1) > 0)
+                for mlp_state in block_state.mlps:
+                    mask = mlp_state.mask
+                    if not isinstance(mask, torch.Tensor):
+                        continue
 
-                bias = getattr(module, "bias", None)
-                if isinstance(bias, torch.Tensor):
-                    row_active = row_active | (bias != 0)
+                    row_active = (mask.view(mask.size(0), -1).sum(dim=1) > 0)
+                    active_rows = row_active.nonzero(as_tuple=False).view(-1).tolist()
 
-                active_rows = row_active.nonzero(as_tuple=False).view(-1).tolist()
-                for row_idx in active_rows:
-                    active_structs.append((module, int(row_idx)))
+                    for row_idx in active_rows:
+                        active_structs.append((mlp_state.path, int(row_idx)))
 
         if len(active_structs) > 1:
             gen = torch.Generator()

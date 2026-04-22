@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import copy
 from abc import ABC, abstractmethod
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import torch
 
-from context.base_context import BaseContext, PrunableView
+from context.base_context import ActivePruningState, BaseContext, PrunableView
 from pruner.base_pruner import BasePruner
 from pruner.explorer import Explorer, Interval
 from pruner.pruner_state import PrunerIntervalState
@@ -32,7 +32,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         self.run_seed: Optional[int] = None
 
     @abstractmethod
-    def set_prunable_view(self, model: Any) -> PrunableView:
+    def set_prunable_view(self) -> PrunableView:
         raise NotImplementedError
 
     @abstractmethod
@@ -40,7 +40,12 @@ class BaseIntervalPruner(BasePruner, ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def apply_interval(self, model: Any, view: PrunableView, interval: Interval) -> int:
+    def apply_interval(
+        self,
+        state: ActivePruningState,
+        view: PrunableView,
+        interval: Interval,
+    ) -> int:
         raise NotImplementedError
 
     def get_pruner_step(self, step_index: int) -> IntervalPrunerStep:
@@ -87,7 +92,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         state: PrunerIntervalState = self.pruner_state
         self.run_seed = int(torch.seed())
 
-        ref_view = self.set_prunable_view(self.ctx.model)
+        ref_view = self.set_prunable_view()
         num_active = int(self.get_num_active(ref_view))
 
         if num_active > 0:
@@ -116,11 +121,10 @@ class BaseIntervalPruner(BasePruner, ABC):
         if self.explorer is not None and self.explorer.last_accepted_interval is not None:
             final_snapshot = self.explorer.last_accepted_interval.snapshot
         else:
-            self.ctx.current_pruning_state = self.ctx.capture_current_pruning_state(model=self.ctx.model)
             final_snapshot = self.ctx._measure_snapshot_for_current_working_state()
 
         self._set_last(
-            model=copy.deepcopy(self.ctx.model),
+            model=None,
             pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
             snapshot=final_snapshot,
         )
@@ -142,10 +146,8 @@ class BaseIntervalPruner(BasePruner, ABC):
 
         parsed = self._parse_interval_strings(step.intervals)
         if not parsed:
-            self.ctx.current_pruning_state = self.ctx.capture_current_pruning_state(model=self.ctx.model)
-
             self._set_last(
-                model=copy.deepcopy(self.ctx.model),
+                model=None,
                 pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
                 snapshot=self.ctx._measure_snapshot_for_current_working_state(),
             )
@@ -153,7 +155,7 @@ class BaseIntervalPruner(BasePruner, ABC):
             return self
 
         used_intervals: List[Tuple[float, float, int]] = []
-        ref_view = self.set_prunable_view(self.ctx.model)
+        ref_view = self.set_prunable_view()
         num_active = int(self.get_num_active(ref_view))
 
         last_snapshot = None
@@ -162,9 +164,9 @@ class BaseIntervalPruner(BasePruner, ABC):
             interval = Interval(start_pct=float(start_pct), end_pct=float(end_pct))
             working_before = self.ctx.capture_working_state()
 
-            def apply_pruning(model: Any, interval_obj: Interval = interval) -> None:
-                view = self.set_prunable_view(model)
-                self.apply_interval(model, view, interval_obj)
+            def apply_pruning(state: ActivePruningState, interval_obj: Interval = interval) -> None:
+                view = self.set_prunable_view()
+                self.apply_interval(state, view, interval_obj)
 
             snap = self.ctx.prune(
                 apply_pruning=apply_pruning,
@@ -177,13 +179,11 @@ class BaseIntervalPruner(BasePruner, ABC):
             last_snapshot = snap
             used_intervals.append((float(start_pct), float(end_pct), 1))
 
-        self.ctx.current_pruning_state = self.ctx.capture_current_pruning_state(model=self.ctx.model)
-
         if last_snapshot is None:
             last_snapshot = self.ctx._measure_snapshot_for_current_working_state()
 
         self._set_last(
-            model=copy.deepcopy(self.ctx.model),
+            model=None,
             pruning_state=copy.deepcopy(self.ctx.current_pruning_state),
             snapshot=last_snapshot,
         )

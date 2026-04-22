@@ -10,8 +10,8 @@ from pruner.pruner_step import PrunerStep
 
 class BasePruner(ABC):
     """
-    The base pruner for every pruner
-    Can be used as parent class for other pruner the enable easy handling in iterators 
+    The base pruner for every pruner.
+    Can be used as parent class for other pruners to enable easy handling in iterators.
     """
     def __init__(
         self,
@@ -27,12 +27,10 @@ class BasePruner(ABC):
         self.ctx: BaseContext = ctx
         self.qt_abs: float = qt_abs
 
-        self._backbone: Any = None
-
         self.last_model: Optional[Any] = None
         self.last_pruning_state: Optional[ActivePruningState] = None
         self.last_snapshot: Optional[ModelSnapshot] = None
-        self.pruner_state: PrunerState = None
+        self.pruner_state: Optional[PrunerState] = None
 
     def _set_last(
         self,
@@ -50,9 +48,6 @@ class BasePruner(ABC):
 
     @abstractmethod
     def run(self) -> "BasePruner":
-        """
-        Applie the pruner to the tabpfn
-        """
         raise NotImplementedError
 
     @abstractmethod
@@ -60,15 +55,11 @@ class BasePruner(ABC):
         self,
         step: PrunerStep,
     ) -> "BasePruner":
-        """
-        Applie the pruner to the tabpfn from runner json
-        """
         raise NotImplementedError
-    
+
     @abstractmethod
     def get_pruner_step(self, step_index: int) -> PrunerStep:
-        """
-        Return the pruning step. Used for reconstructing
-        """
         raise NotImplementedError
-        
+    
+    def get_step_increment(self) -> int:
+        return 1
