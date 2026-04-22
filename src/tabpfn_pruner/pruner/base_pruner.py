@@ -63,3 +63,7 @@ class BasePruner(ABC):
     
     def get_step_increment(self) -> int:
         return 1
+
+    def clear_model(self):
+        self.last_model = None
+        self.last_pruning_state = None

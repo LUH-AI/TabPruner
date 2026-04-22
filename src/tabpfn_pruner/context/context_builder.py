@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import torch
 from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
-from tabicl import TabICLClassifier
+from tabicl import TabICLClassifier, TabICLRegressor
 from tabpfn import TabPFNClassifier, TabPFNRegressor
 from tabpfn.constants import ModelVersion
 
@@ -364,8 +364,10 @@ class ContextBuilder:
         if name == ContextName.TABPFN2_5:
             if dataset.dataset_type == DatasetType.CLASSIFICATION:
                 model = TabPFNClassifier.create_default_for_version(ModelVersion.V2_5)
+                model.ignore_pretraining_limits = True
             elif dataset.dataset_type == DatasetType.REGRESSION:
                 model = TabPFNRegressor.create_default_for_version(ModelVersion.V2_5)
+                model.ignore_pretraining_limits = True
             else:
                 raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
             model.to(device)
@@ -383,8 +385,10 @@ class ContextBuilder:
         if name == ContextName.TABPFN2_6:
             if dataset.dataset_type == DatasetType.CLASSIFICATION:
                 model = TabPFNClassifier.create_default_for_version(ModelVersion.V2_6)
+                model.ignore_pretraining_limits = True
             elif dataset.dataset_type == DatasetType.REGRESSION:
                 model = TabPFNRegressor.create_default_for_version(ModelVersion.V2_6)
+                model.ignore_pretraining_limits = True
             else:
                 raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
             model.to(device)
@@ -400,7 +404,12 @@ class ContextBuilder:
             )
 
         if name == ContextName.TABICLV2:
-            model = TabICLClassifier()
+            if dataset.dataset_type == DatasetType.CLASSIFICATION:
+                model = TabICLClassifier()
+            elif dataset.dataset_type == DatasetType.REGRESSION:
+                model = TabICLRegressor()
+            else:
+                raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
             if hasattr(model, "to"):
                 model.to(device)
 

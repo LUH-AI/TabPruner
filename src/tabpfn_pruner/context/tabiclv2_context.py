@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from tabicl import TabICLClassifier
+from tabicl import TabICLClassifier, TabICLRegressor
 
 from constants import ContextName, DatasetType
 from context.base_context import (
@@ -35,10 +35,9 @@ class TabICLv2_Context(BaseContext):
 
     def predict_for_quality(self, model: Any, X: pd.DataFrame) -> np.ndarray:
         if isinstance(model, TabICLClassifier):
-            if self.dataset.dataset_type == DatasetType.CLASSIFICATION:
-                return np.asarray(model.predict_proba(X))
-            if self.dataset.dataset_type == DatasetType.REGRESSION:
-                return np.asarray(model.predict(X))
+            return np.asarray(model.predict_proba(X))
+        if isinstance(model, TabICLRegressor):
+            return np.asarray(model.predict(X))
         raise RuntimeError("Kein unterstütztes TabICL-Modell gefunden.")
 
     def find_backbone(self, model: Optional[Any] = None) -> nn.Module:

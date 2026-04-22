@@ -148,6 +148,9 @@ class RunExecuter:
                                 global_step=global_step,
                                 outer_fold_idx=outer_fold_idx,
                             )
+                        
+                        if pruner is not None:
+                            pruner.clear_model()
 
                     th = threading.Thread(target=worker)
                     th.start()

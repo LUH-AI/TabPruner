@@ -62,13 +62,6 @@ class ExperimenterRunner:
         openml_task_builder: OpenMLTaskBuilder = OpenMLTaskBuilder()
         task: OpenMLTask = openml_task_builder.build_task(openml_task_id=self.cfg.openml_task_id)
 
-        if task.dataset_type == DatasetType.REGRESSION and self.cfg.context == ContextName.TABICLV2:
-            print(
-                f"[SKIP] context={self.cfg.context} | "
-                f"dataset_type={task.dataset_type}"
-            )
-            return True
-
         if self.cfg.mode == RunMode.TABARENA:
             if self.cfg.openml_dataset_id is not None:
                 meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)

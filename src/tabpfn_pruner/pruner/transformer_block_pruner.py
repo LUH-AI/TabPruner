@@ -195,3 +195,11 @@ class TransformerBlockPruner(BasePruner):
 
     def get_step_increment(self) -> int:
         return sum(1 for block in self.blocks if block.success)
+    
+    def clear_model(self):
+        super().clear_model()
+
+        for candidate in self.blocks:
+            candidate.model = None
+            candidate.pruning_state = None
+    

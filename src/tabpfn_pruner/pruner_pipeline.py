@@ -104,7 +104,6 @@ class PrunerPipeline:
         while True:
             pruner = self.iterator.next(ctx)
             if pruner is None:
-                print("pruner was none in pipeline")
                 break
 
             self.steps.append(pruner)
@@ -159,10 +158,4 @@ class PrunerPipeline:
         self.final_pruning_state = None
 
         for pruner in self.steps:
-            pruner.last_model = None
-            pruner.last_pruning_state = None
-
-            if isinstance(pruner, TransformerBlockPruner):
-                for block in pruner.blocks:
-                    block.model = None
-                    block.pruning_state = None
+            pruner.clear_model()
