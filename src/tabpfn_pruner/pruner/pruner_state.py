@@ -25,7 +25,7 @@ class PrunerIntervalState(PrunerState):
     idx: int = 0
     mult: int = 1
     attempts_left: int = 0
-    max_intervals_limit: int = 50
+    max_intervals_limit: int = 100
     done: bool = False
 
     def __post_init__(self) -> None:
