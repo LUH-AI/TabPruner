@@ -2,5 +2,6 @@
   "dataset_id": 46922,
   "dataset_name": "Diabetes130US",
   "target_name": "EarlyReadmission",
-  "num_samples": 71518
+  "num_samples": 71518,
+  "num_features": 48
 }

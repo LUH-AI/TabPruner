@@ -2,5 +2,6 @@
   "dataset_id": 46941,
   "dataset_name": "maternal_health_risk",
   "target_name": "RiskLevel",
-  "num_samples": 1014
+  "num_samples": 1014,
+  "num_features": 7
 }

@@ -2,5 +2,6 @@
   "dataset_id": 46956,
   "dataset_name": "seismic-bumps",
   "target_name": "HighEnergySeismicBump",
-  "num_samples": 2584
+  "num_samples": 2584,
+  "num_features": 16
 }

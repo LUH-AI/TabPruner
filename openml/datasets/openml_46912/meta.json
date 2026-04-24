@@ -2,5 +2,6 @@
   "dataset_id": 46912,
   "dataset_name": "Bioresponse",
   "target_name": "MoleculeElicitsResponse",
-  "num_samples": 3751
+  "num_samples": 3751,
+  "num_features": 1777
 }

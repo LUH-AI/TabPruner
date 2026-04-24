@@ -2,5 +2,6 @@
   "dataset_id": 46961,
   "dataset_name": "superconductivity",
   "target_name": "critical_temp",
-  "num_samples": 21263
+  "num_samples": 21263,
+  "num_features": 82
 }

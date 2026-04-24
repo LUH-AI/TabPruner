@@ -2,5 +2,6 @@
   "dataset_id": 46905,
   "dataset_name": "Amazon_employee_access",
   "target_name": "ResourceApproved",
-  "num_samples": 32769
+  "num_samples": 32769,
+  "num_features": 10
 }

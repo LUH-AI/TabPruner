@@ -2,5 +2,6 @@
   "dataset_id": 46904,
   "dataset_name": "airfoil_self_noise",
   "target_name": "scaled-sound-pressure",
-  "num_samples": 1503
+  "num_samples": 1503,
+  "num_features": 6
 }

@@ -2,5 +2,6 @@
   "dataset_id": 46928,
   "dataset_name": "Food_Delivery_Time",
   "target_name": "Time_taken(min)",
-  "num_samples": 45451
+  "num_samples": 45451,
+  "num_features": 10
 }

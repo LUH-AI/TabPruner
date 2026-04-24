@@ -2,5 +2,6 @@
   "dataset_id": 46907,
   "dataset_name": "Another-Dataset-on-used-Fiat-500",
   "target_name": "price",
-  "num_samples": 1538
+  "num_samples": 1538,
+  "num_features": 8
 }

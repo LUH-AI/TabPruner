@@ -2,5 +2,6 @@
   "dataset_id": 46937,
   "dataset_name": "in_vehicle_coupon_recommendation",
   "target_name": "AcceptCoupon",
-  "num_samples": 12684
+  "num_samples": 12684,
+  "num_features": 25
 }

@@ -2,5 +2,6 @@
   "dataset_id": 46933,
   "dataset_name": "hiva_agnostic",
   "target_name": "CompoundActivity",
-  "num_samples": 3845
+  "num_samples": 3845,
+  "num_features": 1618
 }

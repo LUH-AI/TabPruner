@@ -2,5 +2,6 @@
   "dataset_id": 46939,
   "dataset_name": "kddcup09_appetency",
   "target_name": "appetency",
-  "num_samples": 50000
+  "num_samples": 50000,
+  "num_features": 213
 }

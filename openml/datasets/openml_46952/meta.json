@@ -2,5 +2,6 @@
   "dataset_id": 46952,
   "dataset_name": "qsar-biodeg",
   "target_name": "Biodegradable",
-  "num_samples": 1054
+  "num_samples": 1054,
+  "num_features": 42
 }

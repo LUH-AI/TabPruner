@@ -2,5 +2,6 @@
   "dataset_id": 46906,
   "dataset_name": "anneal",
   "target_name": "classes",
-  "num_samples": 898
+  "num_samples": 898,
+  "num_features": 39
 }

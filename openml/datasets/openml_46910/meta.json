@@ -2,5 +2,6 @@
   "dataset_id": 46910,
   "dataset_name": "bank-marketing",
   "target_name": "SubscribeTermDeposit",
-  "num_samples": 45211
+  "num_samples": 45211,
+  "num_features": 14
 }

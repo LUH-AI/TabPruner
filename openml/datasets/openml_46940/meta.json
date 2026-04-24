@@ -2,5 +2,6 @@
   "dataset_id": 46940,
   "dataset_name": "Marketing_Campaign",
   "target_name": "Response",
-  "num_samples": 2240
+  "num_samples": 2240,
+  "num_features": 26
 }

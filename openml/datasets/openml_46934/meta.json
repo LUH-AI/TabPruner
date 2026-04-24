@@ -2,5 +2,6 @@
   "dataset_id": 46934,
   "dataset_name": "houses",
   "target_name": "LnMedianHouseValue",
-  "num_samples": 20640
+  "num_samples": 20640,
+  "num_features": 9
 }
