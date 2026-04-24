@@ -110,7 +110,7 @@ class Dataset:
             with open(meta_path, "r", encoding="utf-8") as f:
                 return json.load(f)
 
-        ds = openml.datasets.get_dataset(
+        ds: openml.OpenMLDataset = openml.datasets.get_dataset(
             dataset_id,
             download_data=False,
             download_qualities=True,
@@ -118,12 +118,20 @@ class Dataset:
         )
 
         num_samples_raw = None
+        num_features_raw = None
+
         if ds.qualities is not None:
             num_samples_raw = ds.qualities.get("NumberOfInstances")
+            num_features_raw = ds.qualities.get("NumberOfFeatures")
 
         if num_samples_raw is None:
             raise ValueError(
                 f"Für Datensatz {dataset_id} konnte NumberOfInstances nicht aus den OpenML-Metadaten bestimmt werden."
+            )
+
+        if num_features_raw is None:
+            raise ValueError(
+                f"Für Datensatz {dataset_id} konnte NumberOfFeatures nicht aus den OpenML-Metadaten bestimmt werden."
             )
 
         meta: Dict[str, Any] = {
@@ -131,6 +139,7 @@ class Dataset:
             "dataset_name": str(ds.name),
             "target_name": ds.default_target_attribute,
             "num_samples": int(float(num_samples_raw)),
+            "num_features": int(float(num_features_raw)),
         }
 
         with open(meta_path, "w", encoding="utf-8") as f:

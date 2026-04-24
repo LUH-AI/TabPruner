@@ -13,6 +13,7 @@ PY_EXPERIMENTER:
         seed: { type: INT, values: [0] }
         outer_fold: {type: INT, values: [3] }
         inner_fold: {type: INT, values: [8] }
+        runner_outer_fold: { type: INT, values: [0,1,2] }
 
         context: { type: VARCHAR(20), values: ["TabPFN2_6", "TabPFN2_5", "TabICLv2"]}
         openml_task_id: {type: INT, values: [363629] }
@@ -49,6 +50,7 @@ PY_EXPERIMENTER:
         final_infer_time_test_s: DOUBLE
         final_iterations_done: INT
         final_skipped: INT
+        final_skipped_message: VARCHAR(255)
 
     logtables:
       pipeline_steps:

@@ -91,6 +91,9 @@ class ExperimenterBuilder:
         if "inner_fold" in parameters and parameters["inner_fold"] is not None:
             run.inner_fold = int(parameters["inner_fold"])
 
+        if "runner_outer_fold" in parameters and parameters["runner_outer_fold"] is not None:
+            run.runner_outer_fold = int(parameters["runner_outer_fold"])
+
         if "iterations" in parameters and parameters["iterations"] is not None:
             run.iterations = int(parameters["iterations"])
 

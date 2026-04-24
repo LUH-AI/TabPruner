@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
+import numpy as np
 from py_experimenter.result_processor import ResultProcessor
 
 from app_config import AppConfig
@@ -36,8 +37,10 @@ class ExperimenterRunner:
     def run(self, parameters: Dict[str, Any]) -> None:
         self.cfg = self._build_run_config(parameters)
 
-        if self._should_skip_run():
-            self._save_skipped_results()
+        skip, message = self._should_skip_run()
+
+        if skip:
+            self._save_skipped_results(message)
             return
 
         self.run_executer = RunExecuter()
@@ -55,7 +58,7 @@ class ExperimenterRunner:
 
         return ConfigResolver().resolve(self.app_cfg)
 
-    def _should_skip_run(self) -> bool:
+    def _should_skip_run(self) -> Tuple[bool, Optional[str]]:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
 
@@ -63,34 +66,91 @@ class ExperimenterRunner:
         task: OpenMLTask = openml_task_builder.build_task(openml_task_id=self.cfg.openml_task_id)
 
         if self.cfg.mode == RunMode.TABARENA:
+            if self.cfg.context in {ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6}:
+                if self.cfg.openml_task_id == 363691:
+                    print(
+                        f"[SKIP] model={self.cfg.context} | "
+                        f"task={self.cfg.openml_task_id}"
+                    )
+                    return True, "contains string features. TabPFN cannot handle string"
+
             if self.cfg.openml_dataset_id is not None:
                 meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)
+
                 num_samples = int(meta["num_samples"])
+                num_features = int(meta["num_features"])
 
                 if num_samples > 2500 and self.cfg.seed >= 3:
                     print(
                         f"[SKIP] dataset_id={self.cfg.openml_dataset_id} | "
-                        f"num_samples={num_samples} | seed={self.cfg.seed}"
+                        f"samples={num_samples} | seed={self.cfg.seed}"
                     )
-                    return True
+                    return True, "too many samples for additional seeds. TabArena rules"
+
+                if self.cfg.context == ContextName.TABPFN2:
+                    if num_samples > 10_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"samples={num_samples}"
+                        )
+                        return True, "samples exceed 10k limit"
+
+                    if num_features > 500:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"features={num_features}"
+                        )
+                        return True, "features exceed 500 limit"
+
+                    if task.dataset_type == DatasetType.CLASSIFICATION:
+                        if task.num_classes > 10:
+                            print(
+                                f"[SKIP] model={self.cfg.context} | "
+                                f"classes={task.num_classes}"
+                            )
+                            return True, "too many classes (>10)"
+
+                elif self.cfg.context == ContextName.TABICLV2:
+                    if num_samples > 100_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"samples={num_samples}"
+                        )
+                        return True, "samples exceed 100k limit"
+
+                    if num_features > 500:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"features={num_features}"
+                        )
+                        return True, "features exceed 500 limit"
+
+                elif self.cfg.context in {ContextName.TABPFN2_5, ContextName.TABPFN2_6}:
+                    if num_samples > 100_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"samples={num_samples}"
+                        )
+                        return True, "samples exceed 100k limit"
+
+                    if num_features > 2_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"features={num_features}"
+                        )
+                        return True, "features exceed 2000 limit"
 
         if self.cfg.iterator == IteratorType.FIXED:
             if self.cfg.pruners != [FIXED_MARKER]:
-                print(
-                    f"[SKIP] iterator='fixed' erfordert pruners=[{FIXED_MARKER!r}], "
-                    f"bekommen: {self.cfg.pruners}"
-                )
-                return True
+                print(f"[SKIP] iterator=fixed | pruners={self.cfg.pruners}")
+                return True, "invalid pruner setup for fixed iterator"
 
         elif self.cfg.iterator == IteratorType.SEARCH:
             if FIXED_MARKER in self.cfg.pruners:
-                print(
-                    f"[SKIP] iterator='search' darf {FIXED_MARKER!r} "
-                    f"nicht in pruners enthalten."
-                )
-                return True
+                print(f"[SKIP] iterator=search | contains FIXED")
+                return True, "fixed marker not allowed in search"
 
-        return False
+        return False, None
 
     def _is_retryable_db_error(self, exc: Exception) -> bool:
         msg = str(exc).lower()
@@ -147,7 +207,7 @@ class ExperimenterRunner:
 
         return False
 
-    def _save_skipped_results(self) -> None:
+    def _save_skipped_results(self, messsage: str) -> None:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
 
@@ -176,6 +236,7 @@ class ExperimenterRunner:
                 "final_infer_time_test_s": None,
                 "final_iterations_done": 0,
                 "final_skipped": 1,
+                "final_skipped_message": messsage
             },
             label="process_results/skipped",
         )
@@ -208,6 +269,7 @@ class ExperimenterRunner:
                 "final_infer_time_test_s": final_snap.t_infer_test,
                 "final_iterations_done": iterations_done,
                 "final_skipped": 0,
+                "final_skipped_message": ""
             },
             label="process_results/final",
         )
