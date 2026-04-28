@@ -10,7 +10,7 @@ PY_EXPERIMENTER:
 
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
-        seed: { type: INT, values: [0] }
+        seed: { type: INT, values: [1,2] }
         outer_fold: {type: INT, values: [3] }
         inner_fold: {type: INT, values: [8] }
         runner_outer_fold: { type: INT, values: [0,1,2] }
