@@ -29,7 +29,7 @@ def main() -> None:
             raise ValueError("mode='restore' benötigt restore_path.")
 
         cfg = ConfigResolver().resolve(app_cfg)
-        RestoreExecuter().restore(cfg=cfg, restore_path=restore_path)
+        RestoreExecuter(cfg).restore(restore_path=restore_path)
         return
 
     if app_cfg.execution.backend == ExecutionBackend.LOCAL:

@@ -13,7 +13,6 @@ from experimenter_runner import ExperimenterRunner
 def run_experiment_factory(app_config_path: str):
     base_app_cfg = AppConfigLoader.load(app_config_path)
     builder = ExperimenterBuilder()
-
     def run_experiment(parameters, result_processor, custom_values) -> None:
         effective_app_cfg = builder.build_effective_app_cfg(
             base_app_cfg=base_app_cfg,

@@ -167,7 +167,7 @@ class ConfigResolver:
             runner=abs_path,
             debug_print=True,
             context=str(params["context"]).strip(),
-            storage_mode=[],
+            storage_mode=params.get("storage_mode"),
         )
 
         cfg.validate()

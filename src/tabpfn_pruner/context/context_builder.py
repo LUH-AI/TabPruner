@@ -106,12 +106,22 @@ class ContextBuilder:
 
         dataset.print()
 
-        outer_folds = ContextBuilder._build_outer_folds(
-            dataset=dataset,
-            seed=cfg.seed,
-            n_outer_folds=cfg.outer_fold,
-            n_inner_folds=cfg.inner_fold,
-        )
+        if cfg.inner_fold > 1:
+            outer_folds = ContextBuilder._build_outer_folds(
+                dataset=dataset,
+                seed=cfg.seed,
+                n_outer_folds=cfg.outer_fold,
+                n_inner_folds=cfg.inner_fold,
+            )
+        elif cfg.inner_fold == 1:
+            outer_folds = ContextBuilder._build_outer_folds_single(
+                dataset=dataset,
+                seed=cfg.seed,
+                n_outer_folds=cfg.outer_fold,
+                n_inner_folds=cfg.inner_fold
+            )
+        else:
+            raise ValueError("Inner fold was < 1")
 
         device = ContextBuilder._resolve_device(None)
 

@@ -53,8 +53,7 @@ class ExperimenterRunner:
 
     def _build_run_config(self, parameters: Dict[str, Any]) -> RunConfig:
         if self.app_cfg.start.mode == RunMode.RUNNER:
-            runner_path = str(parameters.get("runner_path")).strip()
-            return ConfigResolver().resolve_runner_from_path(runner_path)
+            return ConfigResolver().resolve_runner_from_path(self.app_cfg.start.runner_path)
 
         return ConfigResolver().resolve(self.app_cfg)
 

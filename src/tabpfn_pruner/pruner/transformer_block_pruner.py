@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import io
 from dataclasses import dataclass
 from typing import Any, List, Optional
 
+import torch
 import torch.nn as nn
 
 from constants import PrunerName
@@ -19,6 +21,7 @@ class TransformerBlockCandidate:
     success: bool = False
     metric: str = ""
     block_params: int = 0
+    block_bytes: int = 0
     snapshot: Optional[ModelSnapshot] = None
     model: Optional[Any] = None
     pruning_state: Optional[ActivePruningState] = None
@@ -38,10 +41,15 @@ class TransformerBlockPruner(BasePruner):
     def _count_module_params(module: nn.Module) -> int:
         total = 0
         for param in module.parameters():
-            if param is None:
-                continue
-            total += param.numel()
+            if param is not None:
+                total += param.numel()
         return int(total)
+
+    @staticmethod
+    def _count_module_serialized_bytes(module: nn.Module) -> int:
+        buffer = io.BytesIO()
+        torch.save(module, buffer)
+        return len(buffer.getvalue())
 
     def _materialize_model_from_current_state(self) -> Any:
         model = copy.deepcopy(self.ctx.model)
@@ -84,7 +92,15 @@ class TransformerBlockPruner(BasePruner):
 
             cand = self.blocks[i]
             cand.block_params = self._count_module_params(blocks[i])
+            cand.block_bytes = self._count_module_serialized_bytes(blocks[i])
             cand.tested = True
+
+            print(
+                f"[{self.shortname}] BLOCK {i} | "
+                f"params={cand.block_params:,} | "
+                f"serialized_bytes={cand.block_bytes:,} "
+                f"({cand.block_bytes / 1024**2:.2f} MB)"
+            )
 
             working_before = self.ctx.capture_working_state()
 
@@ -98,9 +114,7 @@ class TransformerBlockPruner(BasePruner):
 
                 block_state.removed = True
 
-            snap = self.ctx.prune(
-                apply_pruning=apply_pruning,
-            )
+            snap = self.ctx.prune(apply_pruning=apply_pruning)
 
             cand.metric = self.ctx.metric
             cand.snapshot = snap
@@ -123,8 +137,12 @@ class TransformerBlockPruner(BasePruner):
                 cand.model = self._materialize_model_from_current_state()
 
                 print(
-                    f"[{self.shortname}] REMOVE {i} | params={cand.block_params} | "
-                    f"{cand.metric.upper()}={cand_Q_val:.4f} {success_op} QT_abs={self.qt_abs:.4f} | "
+                    f"[{self.shortname}] REMOVE {i} | "
+                    f"params={cand.block_params:,} | "
+                    f"serialized_bytes={cand.block_bytes:,} "
+                    f"({cand.block_bytes / 1024**2:.8f} MB) | "
+                    f"{cand.metric.upper()}={cand_Q_val:.4f} "
+                    f"{success_op} QT_abs={self.qt_abs:.4f} | "
                     f"t={cand_t_val:.3f}s"
                 )
             else:
@@ -133,7 +151,11 @@ class TransformerBlockPruner(BasePruner):
                 cand.pruning_state = None
 
                 print(
-                    f"[{self.shortname}] KEEP   {i} | {cand.metric.upper()}={cand_Q_val:.4f} "
+                    f"[{self.shortname}] KEEP   {i} | "
+                    f"params={cand.block_params:,} | "
+                    f"serialized_bytes={cand.block_bytes:,} "
+                    f"({cand.block_bytes / 1024**2:.2f} MB) | "
+                    f"{cand.metric.upper()}={cand_Q_val:.4f} "
                     f"{fail_op} QT_abs={self.qt_abs:.4f}"
                 )
 
@@ -165,23 +187,31 @@ class TransformerBlockPruner(BasePruner):
             if i < 0 or i >= len(self.ctx.current_pruning_state.blocks):
                 continue
 
+            cand = self.blocks[i]
+            cand.block_params = self._count_module_params(blocks[i])
+            cand.block_bytes = self._count_module_serialized_bytes(blocks[i])
+
+            print(
+                f"[{self.shortname}] RESTORE BLOCK {i} | "
+                f"params={cand.block_params:,} | "
+                f"serialized_bytes={cand.block_bytes:,} "
+                f"({cand.block_bytes / 1024**2:.2f} MB)"
+            )
+
             def apply_pruning(state: ActivePruningState, block_idx: int = i) -> None:
                 if block_idx < 0 or block_idx >= len(state.blocks):
                     return
+
                 state.blocks[block_idx].removed = True
 
-            snap = self.ctx.prune(
-                apply_pruning=apply_pruning,
-            )
+            snap = self.ctx.prune(apply_pruning=apply_pruning)
 
-            cand = self.blocks[i]
             cand.tested = True
             cand.success = True
             cand.metric = self.ctx.metric
             cand.snapshot = snap
             cand.pruning_state = copy.deepcopy(self.ctx.current_pruning_state)
             cand.model = self._materialize_model_from_current_state()
-            cand.block_params = self._count_module_params(blocks[i])
 
         final_snapshot = self.ctx._measure_snapshot_for_current_working_state()
 
@@ -195,11 +225,10 @@ class TransformerBlockPruner(BasePruner):
 
     def get_step_increment(self) -> int:
         return sum(1 for block in self.blocks if block.success)
-    
+
     def clear_model(self):
         super().clear_model()
 
         for candidate in self.blocks:
             candidate.model = None
             candidate.pruning_state = None
-    

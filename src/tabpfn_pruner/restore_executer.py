@@ -15,10 +15,11 @@ from run_io import RunIO
 
 
 class RestoreExecuter:
-    def __init__(self) -> None:
-        self.io = RunIO()
+    def __init__(self, cfg: RunConfig) -> None:
+        self.cfg: RunConfig = cfg
+        self.io = RunIO(cfg)
 
-    def restore(self, cfg: RunConfig, restore_path: str) -> Path:
+    def restore(self, restore_path: str) -> Path:
         src = Path(restore_path)
         if not src.is_file():
             raise FileNotFoundError(f"Restore-Datei nicht gefunden: {src}")
@@ -28,7 +29,7 @@ class RestoreExecuter:
             raise ValueError("Kein pruning_state in der Restore-Datei gefunden.")
 
         print("Baue Restore-Context ...")
-        ctx = ContextBuilder.build_restore_context(cfg)
+        ctx = ContextBuilder.build_restore_context(self.cfg)
 
         print("Führe fast_pruning auf Restore-Modell aus ...")
         ctx.run_fast_pruning(pruning_state=pruning_state, model=ctx.model)

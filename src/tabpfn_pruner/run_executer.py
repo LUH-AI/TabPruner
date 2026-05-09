@@ -7,6 +7,7 @@ from cli import CLI
 from constants import ClassificationMetric, RegressionMetric, RunMode, SplitName
 from context.base_context import BaseContext, QualityResult
 from context.context_builder import ContextBuilder
+from context.tabiclv2_context import TabICLv2_Context
 from openml_task import OpenMLTask
 from openml_task_builder import OpenMLTaskBuilder
 from pipeline_builder import PipelineBuilder
@@ -78,7 +79,7 @@ class RunExecuter:
     ) -> None:
         CLI.configure(verbose=cfg.debug_print)
 
-        self.io = RunIO()
+        self.io = RunIO(cfg)
         self.io.create_run_dir()
         self.pipelines = []
         self._save_threads = []
@@ -134,7 +135,6 @@ class RunExecuter:
                 ) -> None:
                     def worker() -> None:
                         self.io.save_pipeline_step(
-                            cfg=cfg,
                             pipeline=pipeline_obj,
                             pruner=pruner,
                             global_step=global_step,
@@ -163,7 +163,7 @@ class RunExecuter:
                         on_step_finished=handle_step_finished,
                     )
 
-                    self.io.save_runner_config(cfg, pipeline, outer_idx)
+                    self.io.save_runner_config(pipeline, outer_idx)
                     self.io.save_final_model(pipeline, outer_idx)
 
                     self.pipeline = pipeline

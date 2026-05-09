@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import io
 import json
 import shutil
@@ -13,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
-from constants import StorageMode
+from constants import ContextName, StorageMode
 from context.base_context import (
     ActiveMLPState,
     ActivePruningState,
@@ -52,12 +53,13 @@ class RunIO:
     This class manages the io.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, cfg: RunConfig) -> None:
         self.run_dir: Path
         self.log_path: Path
         self.timestamp: str
         self.project_root: Path = PROJECT_ROOT
-        self._last_storage_modes: set[str] = set()
+        self.cfg = cfg
+        self._last_storage_modes: set[str] = set(cfg.storage_mode or [])
 
     def create_run_dir(self) -> None:
         """
@@ -96,15 +98,14 @@ class RunIO:
 
     def save_runner_config(
         self,
-        cfg: RunConfig,
         pipeline: PrunerPipeline,
         outer_fold_idx: int,
     ) -> None:
         """
         Saves the runner json to the location set in instance.
         """
-        if cfg.runner is not None:
-            src = Path(cfg.runner)
+        if self.cfg.runner is not None:
+            src = Path(self.cfg.runner)
             if not src.is_file():
                 print(f"Warnung: Runner-JSON '{src}' existiert nicht und kann nicht kopiert werden.")
                 return
@@ -118,8 +119,8 @@ class RunIO:
                 print(f"Warnung: Konnte Runner-JSON '{src}' nicht nach '{dst_path}' kopieren: {e}")
             return
 
-        cfg.runner_outer_fold = outer_fold_idx
-        runner_info = cfg.to_runner_json(pipeline=pipeline)
+        self.cfg.runner_outer_fold = outer_fold_idx
+        runner_info = self.cfg.to_runner_json(pipeline=pipeline)
         runner_path = self.run_dir / f"runner_config_fold_{outer_fold_idx}_{self.timestamp}.json"
 
         with open(runner_path, "w", encoding="utf-8") as f:
@@ -145,11 +146,65 @@ class RunIO:
         label: str,
     ) -> str:
         return f"checkpoint{global_step:03d}_fold_{outer_fold_idx}_{label}_{self.timestamp}"
+    
+    def _serialize_model(self, model: Any) -> bytes:
+        buffer = io.BytesIO()
+
+        if self.cfg.context == ContextName.TABICLV2:
+            checkpoint = {
+                "__format__": "tabiclv2_model_with_backbone_v1",
+                "wrapper": model,
+                "backbone_attr": "model_",
+                "backbone": model.model_,
+            }
+            torch.save(checkpoint, buffer)
+        else:
+            torch.save(model, buffer)
+
+        return buffer.getvalue()
+
+
+    def _restore_model_checkpoint(self, checkpoint: Any) -> Any:
+        if (
+            isinstance(checkpoint, dict)
+            and checkpoint.get("__format__") == "tabiclv2_model_with_backbone_v1"
+        ):
+            model = checkpoint["wrapper"]
+            setattr(model, checkpoint["backbone_attr"], checkpoint["backbone"])
+            return model
+
+        return checkpoint
+
+
+    def _materialize_model_for_checkpoint(
+        self,
+        *,
+        pipeline: PrunerPipeline,
+        model: Any,
+        pruning_state: Optional[ActivePruningState],
+    ) -> Any:
+        if pruning_state is None:
+            return model
+
+        if self.cfg.context != ContextName.TABICLV2:
+            return model
+
+        if pipeline._last_ctx is None:
+            raise RuntimeError("pipeline._last_ctx ist None. Modell kann nicht materialisiert werden.")
+
+        model_to_save = copy.deepcopy(model)
+
+        pipeline._last_ctx.run_fast_pruning(
+            pruning_state=pruning_state,
+            model=model_to_save,
+        )
+
+        return model_to_save
 
     def save_snapshot_checkpoint(
         self,
         *,
-        cfg: RunConfig,
+        pipeline: PrunerPipeline,
         snapshot: ModelSnapshot,
         model: Any,
         pruning_state: Optional[ActivePruningState],
@@ -157,8 +212,6 @@ class RunIO:
         global_step: int,
         outer_fold_idx: int,
     ) -> str:
-        self._last_storage_modes = set(cfg.storage_mode or [])
-
         checkpoint_name = self._build_checkpoint_name(
             global_step=global_step,
             outer_fold_idx=outer_fold_idx,
@@ -166,10 +219,10 @@ class RunIO:
         )
 
         bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = self.save_checkpoint(
+            pipeline=pipeline,
             model=model,
             pruning_state=pruning_state,
             checkpoint_name=checkpoint_name,
-            cfg=cfg,
             outer_fold_idx=outer_fold_idx,
         )
 
@@ -183,14 +236,11 @@ class RunIO:
     def save_pipeline_step(
         self,
         *,
-        cfg: RunConfig,
         pipeline: PrunerPipeline,
         pruner: Optional[BasePruner],
         global_step: int,
         outer_fold_idx: int,
     ) -> None:
-        self._last_storage_modes = set(cfg.storage_mode or [])
-
         if pruner is None:
             if pipeline.base_snap is None:
                 raise ValueError("pipeline.base_snap ist None.")
@@ -198,13 +248,13 @@ class RunIO:
                 raise ValueError("pipeline.base_model ist None.")
 
             self.save_snapshot_checkpoint(
-                cfg=cfg,
                 snapshot=pipeline.base_snap,
                 model=pipeline.base_model,
                 pruning_state=pipeline.base_pruning_state,
                 label="BASE",
                 global_step=global_step,
                 outer_fold_idx=outer_fold_idx,
+                pipeline=pipeline
             )
             return
 
@@ -216,13 +266,13 @@ class RunIO:
                     continue
 
                 self.save_snapshot_checkpoint(
-                    cfg=cfg,
                     snapshot=block.snapshot,
                     model=block.model,
                     pruning_state=block.pruning_state,
                     label=f"{pruner.shortname}_block{block.block_idx}",
                     global_step=step,
                     outer_fold_idx=outer_fold_idx,
+                    pipeline=pipeline
                 )
                 step += 1
             return
@@ -231,171 +281,40 @@ class RunIO:
             return
 
         self.save_snapshot_checkpoint(
-            cfg=cfg,
             snapshot=pruner.last_snapshot,
             model=pruner.last_model,
             pruning_state=pruner.last_pruning_state,
             label=pruner.shortname,
             global_step=global_step,
             outer_fold_idx=outer_fold_idx,
+            pipeline=pipeline
         )
-
-    def save_checkpoints(
-        self,
-        *,
-        cfg: RunConfig,
-        pipeline: PrunerPipeline,
-        pruning_state: Optional[ActivePruningState],
-        outer_fold_idx: int,
-    ) -> None:
-        self._last_storage_modes = set(cfg.storage_mode or [])
-        global_step = 0
-
-        if pipeline.base_snap is None:
-            raise ValueError("pipeline.base_snap ist None.")
-        if pipeline.base_model is None:
-            raise ValueError("pipeline.base_model ist None.")
-
-        base_snapshot: ModelSnapshot = pipeline.base_snap
-        cp_name = self._build_checkpoint_name(
-            global_step=global_step,
-            outer_fold_idx=outer_fold_idx,
-            label="BASE",
-        )
-        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = self.save_checkpoint(
-            model=pipeline.base_model,
-            pruning_state=pipeline.base_pruning_state,
-            checkpoint_name=cp_name,
-            cfg=cfg,
-            outer_fold_idx=outer_fold_idx,
-        )
-        base_snapshot.bytes_raw = bytes_raw
-        base_snapshot.bytes_sparsity = bytes_sparsity
-        base_snapshot.bytes_raw_zip = bytes_raw_zip
-        base_snapshot.bytes_sparsity_zip = bytes_sparsity_zip
-
-        global_step += 1
-
-        for pruner in pipeline.steps:
-            if isinstance(pruner, TransformerBlockPruner):
-                global_step = self._save_tbp_checkpoints(
-                    cfg=cfg,
-                    pruner=pruner,
-                    global_step=global_step,
-                    outer_fold_idx=outer_fold_idx,
-                )
-                continue
-
-            global_step = self._save_pruner_checkpoint(
-                cfg=cfg,
-                pruner=pruner,
-                global_step=global_step,
-                outer_fold_idx=outer_fold_idx,
-            )
-
-    def _save_pruner_checkpoint(
-        self,
-        *,
-        cfg: RunConfig,
-        pruner: BasePruner,
-        global_step: int,
-        outer_fold_idx: int,
-    ) -> int:
-        if pruner.last_snapshot is None:
-            return global_step
-        if pruner.last_model is None:
-            return global_step
-
-        cp_name = self._build_checkpoint_name(
-            global_step=global_step,
-            outer_fold_idx=outer_fold_idx,
-            label=pruner.shortname,
-        )
-        bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = self.save_checkpoint(
-            model=pruner.last_model,
-            pruning_state=pruner.last_pruning_state,
-            checkpoint_name=cp_name,
-            cfg=cfg,
-            outer_fold_idx=outer_fold_idx,
-        )
-        pruner.last_snapshot.bytes_raw = bytes_raw
-        pruner.last_snapshot.bytes_sparsity = bytes_sparsity
-        pruner.last_snapshot.bytes_raw_zip = bytes_raw_zip
-        pruner.last_snapshot.bytes_sparsity_zip = bytes_sparsity_zip
-
-        return global_step + 1
-
-    def _save_tbp_checkpoints(
-        self,
-        *,
-        cfg: RunConfig,
-        pruner: TransformerBlockPruner,
-        global_step: int,
-        outer_fold_idx: int,
-    ) -> int:
-        for block in pruner.blocks:
-            if not block.success or block.snapshot is None or block.model is None:
-                continue
-
-            cp_name = self._build_checkpoint_name(
-                global_step=global_step,
-                outer_fold_idx=outer_fold_idx,
-                label=f"{pruner.shortname}_block{block.block_idx}",
-            )
-            bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip = self.save_checkpoint(
-                model=block.model,
-                pruning_state=block.pruning_state,
-                checkpoint_name=cp_name,
-                cfg=cfg,
-                outer_fold_idx=outer_fold_idx,
-            )
-            block.snapshot.bytes_raw = bytes_raw
-            block.snapshot.bytes_sparsity = bytes_sparsity
-            block.snapshot.bytes_raw_zip = bytes_raw_zip
-            block.snapshot.bytes_sparsity_zip = bytes_sparsity_zip
-
-            global_step += 1
-
-        return global_step
 
     def save_checkpoint(
         self,
         *,
-        cfg: RunConfig,
+        pipeline: PrunerPipeline,
         model: Any,
         pruning_state: Optional[ActivePruningState],
         checkpoint_name: str,
         outer_fold_idx: int,
     ) -> Tuple[int, int, int, int]:
-        """
-        Saves one checkpoint into its own directory.
-
-        Structure:
-        - checkpoints/fold_n/checkpoint_xxx_.../
-
-        Stored files:
-        - model.pt
-        - model.pt.zip
-        - pruning_state_sparse.pt
-        - pruning_state_sparse.pt.zip
-
-        Returns:
-            (bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip)
-        """
         fold_dir = self._get_fold_dir("checkpoints", outer_fold_idx)
         step_dir = fold_dir / checkpoint_name
         step_dir.mkdir(parents=True, exist_ok=True)
-
-        storage_modes = set(cfg.storage_mode or [])
 
         model_path = step_dir / "model.pt"
         model_zip_path = step_dir / "model.pt.zip"
         pruning_state_sparse_path = step_dir / "pruning_state_sparse.pt"
         pruning_state_sparse_zip_path = step_dir / "pruning_state_sparse.pt.zip"
 
-        raw_buffer = io.BytesIO()
-        torch.save(model, raw_buffer)
-        raw_model_bytes = raw_buffer.getvalue()
+        model_to_save = self._materialize_model_for_checkpoint(
+            pipeline=pipeline,
+            model=model,
+            pruning_state=pruning_state,
+        )
+
+        raw_model_bytes = self._serialize_model(model_to_save)
         bytes_raw = len(raw_model_bytes)
 
         zipped_model_bytes = self._zip_to_bytes(raw_model_bytes)
@@ -411,17 +330,17 @@ class RunIO:
         zipped_sparse_pruning_bytes = self._zip_to_bytes(sparse_pruning_bytes)
         bytes_sparsity_zip = len(zipped_sparse_pruning_bytes)
 
-        if not storage_modes:
+        if not self._last_storage_modes:
             return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
 
-        if StorageMode.NORMAL in storage_modes:
+        if StorageMode.NORMAL in self._last_storage_modes:
             with open(model_path, "wb") as f:
                 f.write(raw_model_bytes)
 
             with open(pruning_state_sparse_path, "wb") as f:
                 f.write(sparse_pruning_bytes)
 
-        if StorageMode.ZIPPED in storage_modes:
+        if StorageMode.ZIPPED in self._last_storage_modes:
             with open(model_zip_path, "wb") as f:
                 f.write(zipped_model_bytes)
 
@@ -459,9 +378,7 @@ class RunIO:
         final_pruning_state_sparse_path = final_dir / f"pruning_state_sparse_fold_{outer_fold_idx}.pt"
         final_pruning_state_sparse_zip_path = final_dir / f"pruning_state_sparse_fold_{outer_fold_idx}.pt.zip"
 
-        raw_buffer = io.BytesIO()
-        torch.save(pipeline.final_model, raw_buffer)
-        raw_model_bytes = raw_buffer.getvalue()
+        raw_model_bytes = self._serialize_model(pipeline.final_model)
 
         zipped_model_bytes = self._zip_to_bytes(raw_model_bytes)
 
@@ -535,35 +452,58 @@ class RunIO:
 
             with zipfile.ZipFile(model_zip_path, "r") as zf:
                 raw_bytes = zf.read("data.pt")
-            model = torch.load(io.BytesIO(raw_bytes), map_location=map_location, weights_only=False)
+
+            checkpoint = torch.load(
+                io.BytesIO(raw_bytes),
+                map_location=map_location,
+                weights_only=False,
+            )
+            model = self._restore_model_checkpoint(checkpoint)
+
         else:
             model_path = checkpoint_dir / "model.pt"
             if not model_path.is_file():
                 raise FileNotFoundError(f"Model not found: {model_path}")
-            model = torch.load(model_path, map_location=map_location, weights_only=False)
+
+            checkpoint = torch.load(
+                model_path,
+                map_location=map_location,
+                weights_only=False,
+            )
+            model = self._restore_model_checkpoint(checkpoint)
 
         pruning_state: Optional[ActivePruningState] = None
 
         if zipped:
             pruning_state_sparse_zip_path = checkpoint_dir / "pruning_state_sparse.pt.zip"
+
             if pruning_state_sparse_zip_path.is_file():
                 with zipfile.ZipFile(pruning_state_sparse_zip_path, "r") as zf:
                     raw_bytes = zf.read("data.pt")
+
                 sparse_pruning_state = torch.load(
                     io.BytesIO(raw_bytes),
                     map_location=map_location,
                     weights_only=False,
                 )
-                pruning_state = self.dense_pruning_state_from_sparse(sparse_pruning_state, device=map_location)
+                pruning_state = self.dense_pruning_state_from_sparse(
+                    sparse_pruning_state,
+                    device=map_location,
+                )
+
         else:
             pruning_state_sparse_path = checkpoint_dir / "pruning_state_sparse.pt"
+
             if pruning_state_sparse_path.is_file():
                 sparse_pruning_state = torch.load(
                     pruning_state_sparse_path,
                     map_location=map_location,
                     weights_only=False,
                 )
-                pruning_state = self.dense_pruning_state_from_sparse(sparse_pruning_state, device=map_location)
+                pruning_state = self.dense_pruning_state_from_sparse(
+                    sparse_pruning_state,
+                    device=map_location,
+                )
 
         return model, pruning_state
 
