@@ -24,59 +24,6 @@ from run_config import RunConfig
 
 
 class ContextBuilder:
-
-    @staticmethod
-    def build_restore_context(cfg: RunConfig) -> BaseContext:
-        dataset = Dataset.load_from_openml(
-            dataset_id=cfg.openml_dataset_id,
-            target_override=cfg.target_col,
-        )
-
-        if dataset.dataset_type == DatasetType.CLASSIFICATION:
-            metric = cfg.metric_cl
-        else:
-            metric = cfg.metric_reg
-
-        device = ContextBuilder._resolve_device(None)
-
-        outer_folds = ContextBuilder._build_restore_outer_folds(dataset=dataset)
-
-        ctx = ContextBuilder._build_model_context(
-            context_name=cfg.context,
-            dataset=dataset,
-            metric=metric,
-            outer_folds=outer_folds,
-            target_used=dataset.target_name,
-            device=device,
-        )
-
-        return ctx
-    
-    @staticmethod
-    def _build_restore_outer_folds(dataset: Dataset) -> list[OuterFold]:
-        X = dataset.X.reset_index(drop=True)
-        y = dataset.y.reset_index(drop=True).to_numpy()
-
-        full_fold = Fold(
-            X=X,
-            y=y,
-        )
-
-        inner_folds = [
-            InnerFold(
-                context_folds=[full_fold],
-                valid_fold=full_fold,
-            )
-        ]
-
-        return [
-            OuterFold(
-                train_fold=full_fold,
-                inner_folds=inner_folds,
-                test_fold=full_fold,
-            )
-        ]
-
     @staticmethod
     def build_context(cfg: RunConfig, task: Optional[OpenMLTask] = None) -> BaseContext:
         t0 = time.perf_counter()
