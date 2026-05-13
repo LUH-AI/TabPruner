@@ -12,7 +12,7 @@ PY_EXPERIMENTER:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
         seed: { type: INT, values: [0,1,2] }
         outer_fold: {type: INT, values: [3] }
-        inner_fold: {type: INT, values: [1] }
+        inner_fold: {type: INT, values: [8] }
         runner_outer_fold: { type: INT, values: [0,1,2] }
 
         context: { type: VARCHAR(20), values: ["TabPFN2_5", "TabPFN2_6", "TabICLv2"]}
