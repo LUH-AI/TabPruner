@@ -14,17 +14,27 @@
 #   - metric_cl or metric_reg
 #
 # - tabarena:
-#   tabarena_suite_id and openml_task_id must be set.
+#   tabarena_suite_id must be set.
 #   Overrides:
+#   - openml_task_id
 #   - openml_dataset_id
 #   - target_col
-#   - metric_cl or metric_reg
+#   - metric_cl and metric_reg
 #
 # - runner:
 #   runner_path must be set.
 #   Pipeline steps and runner parameters are loaded from the runner file.
 #   Values from this config only remain relevant where they are intentionally
 #   not replaced by the runner, e.g. storage_mode or debug_print.
+#
+# - restore:
+#   restore_path must be set.
+#   restore uses the configuration in the condig file to restore a model in sparemode
+#   this mode is faster 
+#   ensure that the parameters in the config file are setted correctly, otherwise restore mode
+#   would use different fold for example resulting in different outcomes
+#   parameters to set: seed, inner_fold, outer_fold, runner_outer_fold, context
+#   metric_cl or metric_reg for a propper evaluation
 #
 # Execution with py_experimenter:
 # - This config is always the base configuration.
@@ -35,7 +45,7 @@ execution:
   backend: py_experimenter  # local | py_experimenter
 
 start:
-  mode: restore  # dataset | task | tabarena | runner | restore
+  mode: tabarena  # dataset | task | tabarena | runner | restore
   tabarena_suite_id: 457  # Required for mode=tabarena; TabArena Suite v1: 457
   openml_task_id: 363629  # Required for mode=task or mode=tabarena with backend local
   openml_dataset_id: 46913  # Required for mode=dataset with backend local
@@ -43,28 +53,28 @@ start:
   restore_path: ''  # Required for mode=restore
 
 run:
-  qt_pct: 5.0
-  seed: 0
-  outer_fold: 3
-  inner_fold: 1
-  runner_outer_fold: 0
+  qt_pct: 5.0 # quality threshold to limit the quality loss
+  seed: 0 # seed is shuffling the parameters for the entrie run
+  outer_fold: 3 # the amount of outer folds
+  inner_fold: 8 # when set to 1: 80/20 is used
+  runner_outer_fold: 0 # the fold that is executed on
 
   iterator: search  # search | fixed | runner
   pruners: [UP-INT, SP-INT]  # UP-INT | SP-INT
   pipeline_order: null  # null or list from [TBP, UP-INT, SP-INT]
   prepruner: null  # null | TBP | UP-INT | SP-INT
-  iterations: 20
+  iterations: 20 #the maximum amount of iterations
 
   metric_cl: area_under_roc_curve  # predictive_accuracy | f_measure | area_under_roc_curve | log_loss
   metric_reg: root_mean_squared_error  # mean_squared_error | root_mean_squared_error | mean_absolute_error
-  qt_avg: macro  # micro | macro
+  qt_avg: macro  # micro | macro ; only used on f1
   target_col: null  # Only directly relevant for mode=dataset; overridden in task/tabarena mode; If none, default of target column of the dataset is used
 
-  up_attempts_per_width: 5
-  sp_attempts_per_width: 5
-  explorer_min_intervals: 3
-  explorer_max_depth: 2
-  max_intervals_limit: 100
+  up_attempts_per_width: 5 # the amount of attempts before increaing the amount of intervals on up
+  sp_attempts_per_width: 5 # the amount of attempts before increaing the amount of intervals on sp
+  explorer_min_intervals: 3 # the amount of intervals needed to finish an iteration
+  explorer_max_depth: 2 # the depth for the explorer to search if an interval needs to be investigated more closly
+  max_intervals_limit: 100 # the maximum amount of intervals. When this value is reached, the algorithm stops 
 
   debug_print: true
   context: TabICLv2  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
