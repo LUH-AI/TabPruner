@@ -1,170 +1,412 @@
 # TabPFN Pruner
 
-Pruning pipeline for TabPFN models with support for unstructured and structured, interval-based pruning and transformer block pruning.
+Pruning pipeline for TabPFN models with support for unstructured pruning, structured interval-based pruning, and transformer block pruning.
 
 ## Overview
 
-TabPFN Pruner provides a modular pruning framework that allows to:
+TabPFN Pruner provides a modular pruning framework for:
 
-- prune TabPFN models incrementally
-- evaluate pruning candidates against a defined quality threshold
-- compare different strategies such as unstructured vs. structured pruning
+- incremental pruning of TabPFN models
+- quality-threshold-aware pruning
+- comparison of pruning strategies and iterator designs
+- reproducible pruning pipelines through exported runner files
 
 ## Features
 
-- Quality-threshold–aware pruning
-  - every pruning candidate is evaluated against a baseline
-  - pruning steps are accepted only if a predefined quality threshold is satisfied
+### Quality-threshold-aware pruning
 
-- Multiple pruning strategies
-  - unstructured parameter pruning
-  - structured pruning of MLP components
-  - transformer block pruning on a higher structural level
+- every pruning candidate is evaluated against a baseline
+- pruning steps are accepted only if the configured quality threshold is satisfied
 
-- Interval-based pruning
-  - the parameter space is randomly permuted and divided into intervals
-  - each interval represents a pruning candidate
-  - intervals are evaluated independently and either accepted or rejected
+### Pruning strategies
 
-- Accumulation-based interval search
-  - multiple valid intervals can be accepted within a single pruning iteration
-  - pruning is applied cumulatively across iterations
+- unstructured interval pruning
+- structured interval pruning of MLP components
+- transformer block pruning
 
-- Hierarchical interval refinement
-  - high-impact intervals can be recursively split into smaller subintervals
-  - refinement follows a depth-first strategy with a configurable maximum depth
+### Interval-based pruning
 
-- Adaptive interval adjustment
-  - if no valid intervals are found, the number of intervals is increased
-  - smaller intervals allow finer-grained pruning decisions
-  - the search space adapts automatically as parameters are removed
+- parameter space is randomly permuted and divided into intervals
+- intervals are evaluated independently
+- intervals can be accepted or rejected individually
 
-- Iterator-based pruner control
-  - supports fixed and search-based iterators
-  - multiple pruners can be evaluated per iteration
-  - pruners are compared using KL divergence between prediction distributions
+### Accumulation-based interval search
 
-- Experiment orchestration
-  - integration with **PyExperimenter** for running and tracking experiments
-  - reproducible seeds and stored intermediate states
+- multiple valid intervals can be accepted per iteration
+- pruning accumulates across iterations
 
-- Runner JSON for full reproducibility
-  - each run exports a **runner JSON** that captures the full configuration and pruning steps
-  - runs can be reproduced exactly by executing the runner file via `--runner`
+### Hierarchical interval refinement
 
-- Artifacts for inspection and replay
-  - all runs are stored under an artifacts directory
-  - artifacts include the runner JSON per run and additional run metadata
-  - the experiment database is stored in the artifacts folder
+- high-impact intervals can be recursively refined
+- refinement follows a depth-first strategy
+- configurable maximum refinement depth
 
-## CLI Parameters
+### Adaptive interval adjustment
 
-### Required
-- `--openml-id <int>`: OpenML dataset id.
-- `--qt-pct <float>`: allowed quality loss in percent (`0 <= qt-pct < 100`).
+- interval count increases automatically if no valid intervals are found
+- enables finer-grained pruning decisions at higher sparsity
 
-### Optional
-- `--target-col <str>`: name of the target column (optional).
-- `--metric <ac|f1|auc>`: evaluation metric (default: `ac`).
-- `--qt-avg <micro|macro>`: averaging mode for metrics (default: `macro`).
-- `--split-pct <a,b,c>`: dataset split in percent for context/val/test (default: `60,20,20`, sum must be 100).
+### Iterator-based pruning control
 
-### Search / Control
-- `--iterator <search|fixed|runner>`: iterator strategy (default: `search`).
-- `--pruner <CSV>`: comma-separated list of pruners (default: `TBP,UP,SP`).
-- `--pipeline-order <CSV>`: fixed pruner order, e.g. `TBP,SP,UP` (optional).
-- `--prepruner <str>`: optional prepruner shortname.
+- supports `search`, `fixed`, and `runner` iterators
+- multiple pruners can be evaluated per iteration
+- candidates are compared using KL divergence between prediction distributions
 
-### Explorer (interval search)
-- `--explorer-min-intervals <int>`: minimum accepted intervals per seed (default: `3`).
-- `--explorer-max-depth <int>`: maximum refinement depth (default: `2`).
+### Experiment orchestration
 
-### UP (unstructured interval pruner)
-- `--up-attempts-per-width <int>`: attempts per interval width (default: `5`).
-- `--up-num-seeds <int>`: number of seeds (default: `5`). *(if supported by your runner)*
+- integration with **PyExperimenter**
+- reproducible seeds and intermediate logging
+- database-backed experiment tracking
 
-### SP (structured interval pruner)
-- `--sp-attempts-per-width <int>`: attempts per interval width (default: `5`).
-- `--sp-num-seeds <int>`: number of seeds (default: `5`). *(if supported by your runner)*
+### Runner JSON replay
 
-### Runner mode
-- `--runner <path.json>`: load complete configuration from runner JSON. If set, all other flags are ignored.
+- each run exports a runner JSON
+- runner files contain the complete pruning pipeline
+- runs can be replayed exactly using `mode: runner`
 
-### Debug mode
-- `--debug-print <bool>`: print debug messages or not.
+### Artifact storage
 
+- automatic artifact generation
+- optional sparse and compressed storage modes
+- stored runner files and metadata
 
-## Installation
+---
 
-### Prerequisites
+# Installation
 
-- Linux (tested on Ubuntu)
-- Python 3 (including `pip` and `venv`)
-- `make`
+## Requirements
 
-The required system packages can be installed with:
+- Python 3.11
+- pip
+- virtualenv or venv
+
+Tested with:
 
 ```bash
-sudo apt install -y make python3 python3-pip python3-venv
+python --version
+# Python 3.11.9
+```
 
-Clone the Repository
-
-Install Dependencies (CPU / GPU)
-
-The project provides separate installation targets for CPU and GPU setups.
-This mainly affects the installed PyTorch version.
-
-CPU-only installation
+## Create Virtual Environment
 
 ```bash
-make cpu
+python -m venv .venv
+```
 
-```bash
-make gpu
+Activate the environment.
 
-Both targets automatically create a virtual Python environment (.venv) and install all required dependencies.
-
-Activate the Virtual Environment
+Linux / macOS:
 
 ```bash
 source .venv/bin/activate
+```
 
-To leave the virtual environment:
+Windows PowerShell:
 
-```bash
-deactivate
+```powershell
+.venv\Scripts\activate
+```
 
-Usage
-
-After installation and activation of the virtual environment, the pruner can be started in two different ways.
-
-1) Command Line Interface (CLI)
+## Install Dependencies
 
 ```bash
-python src/tabpfn_pruner/cli.py <parameters>
+pip install -e ".[experiments]"
+```
 
-To list all available parameters:
+---
+
+# Configuration
+
+The project is configured through:
+
+- `config.yml`
+- `config/tabpfn_pruning.yml`
+
+## `config.yml`
+
+Defines the global base configuration:
+
+- execution backend
+- run mode
+- pruning parameters
+- iterator configuration
+- storage configuration
+- model context
+
+These values are loaded first and validated before execution.
+
+## `tabpfn_pruning.yml`
+
+Defines the PyExperimenter experiment grid:
+
+- parameter combinations
+- database schema
+- result fields
+- logging tables
+- experiment keyfields
+
+When using the `py_experimenter` backend, matching values from `tabpfn_pruning.yml` override values from `config.yml`.
+
+Effective configuration:
+
+```text
+config.yml + overrides from tabpfn_pruning.yml
+```
+
+---
+
+# Run Modes
+
+## `dataset`
+
+Runs directly on an OpenML dataset.
+
+Required:
+
+- `openml_dataset_id`
+
+The following values are taken directly from `config.yml`:
+
+- `target_col`
+- `metric_cl`
+- `metric_reg`
+
+---
+
+## `task`
+
+Runs on an OpenML task.
+
+Required:
+
+- `openml_task_id`
+
+The following values are resolved automatically from the OpenML task metadata:
+
+- dataset id
+- target column
+- metrics
+
+---
+
+## `tabarena`
+
+Runs experiments for a complete TabArena suite.
+
+Required:
+
+- `tabarena_suite_id`
+
+The corresponding OpenML task ids are injected automatically into the PyExperimenter configuration.
+
+---
+
+## `runner`
+
+Replays a pruning pipeline from a runner JSON file.
+
+Required:
+
+- `runner_path`
+
+Runner files contain:
+
+- pruning parameters
+- iterator configuration
+- exact pruning steps
+
+---
+
+## `restore`
+
+Restores a pruned model from stored artifacts.
+
+Required:
+
+- `openml_dataset_id`
+- `context`
+
+Depending on dataset type, at least one metric must also be configured.
+
+---
+
+# Important Parameters
+
+## General
+
+- `qt_pct`
+  - allowed quality degradation in percent
+
+- `seed`
+  - random seed
+
+- `outer_fold`
+  - outer cross-validation fold
+
+- `inner_fold`
+  - inner cross-validation fold
+
+- `runner_outer_fold`
+  - selected outer fold during replay
+
+- `context`
+  - model backend
+
+Supported contexts:
+
+- `TabPFN2`
+- `TabPFN2_5`
+- `TabPFN2_6`
+- `TabICLv2`
+
+---
+
+## Iterator Configuration
+
+- `iterator`
+  - iterator strategy
+
+Supported iterators:
+
+- `search`
+- `fixed`
+- `runner`
+
+### `search`
+
+Evaluates multiple pruning candidates and selects the best candidate according to KL divergence and pruning effectiveness.
+
+### `fixed`
+
+Executes pruners in a predefined order.
+
+### `runner`
+
+Replays pruning steps from a runner JSON file.
+
+---
+
+## Pruning Parameters
+
+- `pruners`
+  - available pruners for the search iterator
+
+- `pipeline_order`
+  - fixed pruning order for the fixed iterator
+
+- `prepruner`
+  - optional pruning stage executed before the iterator
+
+Example:
+
+```yaml
+prepruner: TBP
+```
+
+---
+
+## Metrics
+
+- `metric_cl`
+  - classification metric
+
+- `metric_reg`
+  - regression metric
+
+- `qt_avg`
+  - averaging strategy for classification metrics
+
+Typical values:
+
+- `macro`
+- `micro`
+
+---
+
+## Interval Search Parameters
+
+- `up_attempts_per_width`
+  - attempts per interval width for unstructured pruning
+
+- `sp_attempts_per_width`
+  - attempts per interval width for structured pruning
+
+- `explorer_min_intervals`
+  - minimum accepted intervals before refinement
+
+- `explorer_max_depth`
+  - maximum recursive refinement depth
+
+- `max_intervals_limit`
+  - maximum number of explored intervals before termination
+
+---
+
+## Debugging and Storage
+
+- `debug_print`
+  - enables verbose debug output
+
+- `storage_mode`
+  - controls artifact storage behavior
+
+---
+
+# Execution
+
+The project is started through `main.py`.
 
 ```bash
-python src/tabpfn_pruner/cli.py --help
+python main.py
+```
 
-This mode is suitable for interactive runs and quick experiments.
+## Run with PyExperimenter
 
-2) Experimenter Runner
+Configure:
+
+```yaml
+execution:
+  backend: py_experimenter
+```
+
+Then execute:
 
 ```bash
-python src/tabpfn_pruner/experimenter_runner.py
+python main.py
+```
 
-The experimenter runner reads its configuration from:
+---
+
+## Replay a Runner File
+
+Configure:
+
+```yaml
+start:
+  mode: runner
+  runner_path: path/to/runner.json
+```
+
+Then execute:
 
 ```bash
-config/tabpfn_pruning.yaml
+python main.py
+```
 
-This mode is intended for reproducible and automated experiments, especially when running multiple configurations or tracking results via the experimenter and artifact system.
+---
 
+# Extensions
 
-## Extensions
+The architecture supports custom iterators and pruning strategies.
 
-The software architecture allows to extend the current pruner or iterators
-- A base_iterator is used to control the pipeline. New iterators can enhire from this class
-- A base_pruner is used to apply pruning to the TabPFN. New pruner strategies can be added and enhire from this class would allow to handle the pruner in an easier way with the iterator 
+## `BaseIterator`
+
+- controls pruning execution and scheduling
+- custom iterators can inherit from this class
+
+## `BasePruner`
+
+- defines the pruning interface
+- custom pruning strategies can inherit from this class
+
+This abstraction allows new pruning methods to integrate seamlessly into the existing iterator framework.
