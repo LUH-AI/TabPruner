@@ -11,9 +11,11 @@ from experimenter_runner import ExperimenterRunner
 
 
 def run_experiment_factory(app_config_path: str):
+    """Return a run_experiment callable bound to the app config at the given path for use with PyExperimenter."""
     base_app_cfg = AppConfigLoader.load(app_config_path)
     builder = ExperimenterBuilder()
     def run_experiment(parameters, result_processor, custom_values) -> None:
+        """Build the effective app config from PyExperimenter parameters and execute the run."""
         effective_app_cfg = builder.build_effective_app_cfg(
             base_app_cfg=base_app_cfg,
             parameters=parameters,
@@ -33,6 +35,7 @@ def run_pyexperimenter(
     pyexperimenter_config_path: str,
     log_path: str,
 ) -> None:
+    """Configure and execute a PyExperimenter run, filling its table from config and executing all experiments."""
     app_cfg = AppConfigLoader.load(app_config_path)
     builder = ExperimenterBuilder()
 

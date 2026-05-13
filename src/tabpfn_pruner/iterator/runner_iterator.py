@@ -25,6 +25,7 @@ class RunnerIterator(BaseIterator):
         pruner_state_manager: PrunerStateManager,
         steps: List[PrunerStep],
     ) -> None:
+        """Initialise the runner iterator with the ordered list of pruner steps to replay."""
         super().__init__(
             qt_abs=qt_abs,
             pruner_factory_registry=pruner_factory_registry,
@@ -33,6 +34,7 @@ class RunnerIterator(BaseIterator):
         self.steps = steps
 
     def next(self, ctx: BaseContext) -> Optional[BasePruner]:
+        """Replay the next recorded pruner step and commit the result to the context, or return None when all steps are exhausted."""
         if self.step_index >= len(self.steps):
             self.done = True
             return None

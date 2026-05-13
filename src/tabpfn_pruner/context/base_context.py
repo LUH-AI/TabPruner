@@ -45,6 +45,7 @@ class ActivePruningState:
     blocks: List[ActiveTransformerBlockState] = field(default_factory=list)
 
     def print(self) -> None:
+        """Print a debug summary of all transformer blocks and their MLP mask statistics."""
         print("[DEBUG] ActivePruningState")
 
         if not self.blocks:
@@ -128,6 +129,7 @@ class ModelSnapshot:
     bytes_sparsity_zip: Optional[int] = None 
 
     def print(self, *, log_label: str) -> None:
+        """Print a one-line summary of weight and structure counts for this snapshot."""
         print(
             f"{log_label} SNAP | "
             f"weights_active_abs={int(self.weights_active_abs)} | "
@@ -150,6 +152,7 @@ class BaseContext(ABC):
     working_state: Optional[ActivePruningState] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
+        """Initialize the base state by deep-copying fold runtimes and capturing initial pruning states."""
         outer_fold_runtimes_copy = copy.deepcopy(self.outer_fold_runtimes)
 
         pruning_states: List[Optional[ActivePruningState]] = []
@@ -169,12 +172,14 @@ class BaseContext(ABC):
 
     @property
     def active_outer_fold_runtime(self) -> OuterFoldRuntime:
+        """Return the OuterFoldRuntime corresponding to the currently active outer fold index."""
         if self.base_state is None:
             raise RuntimeError("base_state is not initialized.")
         return self.base_state.outer_fold_runtimes[self.active_outer_fold_idx]
 
     @property
     def active_outer_pruning_state(self) -> ActivePruningState:
+        """Return the committed pruning state for the currently active outer fold."""
         if self.base_state is None:
             raise RuntimeError("base_state is not initialized.")
 
@@ -186,31 +191,38 @@ class BaseContext(ABC):
 
     @property
     def current_pruning_state(self) -> Optional[ActivePruningState]:
+        """Return the in-progress working pruning state."""
         return self.working_state
 
     @current_pruning_state.setter
     def current_pruning_state(self, value: Optional[ActivePruningState]) -> None:
+        """Set the in-progress working pruning state to the given value."""
         self.working_state = value
 
     @property
     @abstractmethod
     def context_name(self) -> str:
+        """Return a human-readable identifier string for this context subclass."""
         raise NotImplementedError
 
     @property
     def model(self) -> Any:
+        """Return the outer model for the currently active outer fold."""
         return self.active_outer_fold_runtime.outer_model
 
     @abstractmethod
     def predict_for_quality(self, model: Any, X: pd.DataFrame) -> np.ndarray:
+        """Run inference on X with the given model and return the raw prediction array used for quality evaluation."""
         raise NotImplementedError
 
     @abstractmethod
     def find_backbone(self, model: Optional[Any] = None) -> nn.Module:
+        """Locate and return the backbone nn.Module within the given model."""
         raise NotImplementedError
 
     @abstractmethod
     def capture_current_pruning_state(self, model: Optional[Any] = None) -> ActivePruningState:
+        """Inspect the given model and return an ActivePruningState reflecting its current pruning configuration."""
         raise NotImplementedError
 
     @abstractmethod
@@ -219,6 +231,7 @@ class BaseContext(ABC):
         pruning_state: Optional[ActivePruningState] = None,
         model: Optional[Any] = None,
     ) -> None:
+        """Apply the given pruning state to the model in-place without materializing a backup."""
         raise NotImplementedError
 
     @abstractmethod
@@ -227,6 +240,7 @@ class BaseContext(ABC):
         pruning_state: Optional[ActivePruningState],
         model: Optional[Any] = None,
     ) -> Any:
+        """Save and return the model's current materialization state so it can be restored later."""
         raise NotImplementedError
 
     @abstractmethod
@@ -235,69 +249,86 @@ class BaseContext(ABC):
         backup: Any,
         model: Optional[Any] = None,
     ) -> None:
+        """Restore the model's materialization to a previously captured backup state."""
         raise NotImplementedError
 
     @abstractmethod
     def has_initialized_backbone(self, model: Optional[Any] = None) -> bool:
+        """Return True if the model's backbone has already been initialized for pruning."""
         raise NotImplementedError
 
     @abstractmethod
     def snapshot_state_dict(self, model: Optional[Any] = None) -> dict:
+        """Return a serializable state dict capturing all pruning-relevant parameters of the model."""
         raise NotImplementedError
 
     @abstractmethod
     def get_current_weights_abs(self, model: Optional[Any] = None) -> int:
+        """Return the total absolute number of weight parameters in the model."""
         raise NotImplementedError
 
     @abstractmethod
     def get_current_weights_prunable(self, model: Optional[Any] = None) -> int:
+        """Return the total number of weight parameters that are eligible for pruning."""
         raise NotImplementedError
 
     @abstractmethod
     def get_current_structures_abs(self, model: Optional[Any] = None) -> int:
+        """Return the total absolute number of structural units (e.g. neurons, heads) in the model."""
         raise NotImplementedError
 
     @abstractmethod
     def get_current_structures_prunable(self, model: Optional[Any] = None) -> int:
+        """Return the total number of structural units that are eligible for pruning."""
         raise NotImplementedError
 
     @abstractmethod
     def get_current_weights_active_abs(self, model: Optional[Any] = None) -> int:
+        """Return the number of weight parameters that are currently active (not pruned)."""
         raise NotImplementedError
 
     @abstractmethod
     def get_current_structures_active_abs(self, model: Optional[Any] = None) -> int:
+        """Return the number of structural units that are currently active (not pruned)."""
         raise NotImplementedError
 
     @abstractmethod
     def get_active_weights(self, *, seed: Optional[int] = None, model: Optional[Any] = None) -> WeightView:
+        """Return a WeightView describing the currently active (non-pruned) weight parameters."""
         raise NotImplementedError
 
     @abstractmethod
     def get_active_structs(self, *, seed: Optional[int] = None, model: Optional[Any] = None) -> StructView:
+        """Return a StructView describing the currently active (non-pruned) structural units."""
         raise NotImplementedError
 
     @abstractmethod
     def get_transformer_blocks(self, model: Optional[Any] = None) -> TransformerBlockView:
+        """Return a TransformerBlockView enumerating the transformer blocks available for pruning."""
         raise NotImplementedError
 
     @abstractmethod
     def get_passthrough_block(self, template: Optional[nn.Module] = None) -> BasePassthroughBlock:
+        """Construct and return a passthrough block that replaces a pruned transformer block with an identity operation."""
         raise NotImplementedError
 
     @abstractmethod
     def print_model_overview(self, max_lines: int = 400, model: Optional[Any] = None) -> None:
+        """Print a structured overview of the model architecture up to max_lines lines."""
         raise NotImplementedError
 
     @abstractmethod
     def print_all_linear_modules(self, model: Optional[Any] = None) -> None:
+        """Print the names and shapes of all linear modules found in the model."""
         raise NotImplementedError
 
     @abstractmethod
     def print_prunable_overview(self, model: Optional[Any] = None) -> None:
+        """Print a summary of all prunable parameters and structures in the model."""
         raise NotImplementedError
 
     def _iter_eval_models(self) -> List[Any]:
+        """Return a list of all inner models plus the outer model for the active outer fold."""
         active_outer = self.active_outer_fold_runtime
         models: List[Any] = [inner_runtime.model for inner_runtime in active_outer.inner_runtimes]
         models.append(active_outer.outer_model)
@@ -308,6 +339,7 @@ class BaseContext(ABC):
         *,
         use_working_state: bool,
     ) -> Optional[ActivePruningState]:
+        """Return either the current working state or the committed base state depending on use_working_state."""
         if use_working_state:
             if self.working_state is None:
                 raise RuntimeError("working_state is not initialized.")
@@ -323,6 +355,7 @@ class BaseContext(ABC):
         pruning_state: Optional[ActivePruningState],
         models: List[Any],
     ) -> List[Tuple[Any, Any]]:
+        """Backup each model's current state and then apply the pruning state to all models, returning the backups."""
         backups: List[Tuple[Any, Any]] = []
 
         for model in models:
@@ -344,6 +377,7 @@ class BaseContext(ABC):
         self,
         backups: List[Tuple[Any, Any]],
     ) -> None:
+        """Restore each model in backups to its previously saved materialization state."""
         for model, backup in backups:
             self.restore_materialization(
                 backup=backup,
@@ -351,6 +385,7 @@ class BaseContext(ABC):
             )
 
     def reset_working_to_base(self) -> None:
+        """Reset the working pruning state to a deep copy of the committed base state for the active outer fold."""
         if self.base_state is None:
             raise RuntimeError("base_state is not initialized.")
 
@@ -358,6 +393,7 @@ class BaseContext(ABC):
 
 
     def restore_working_state(self, state: ActivePruningState) -> None:
+        """Replace the current working pruning state with a deep copy of the provided state."""
         if state is None:
             raise ValueError("state must not be None")
 
@@ -365,6 +401,7 @@ class BaseContext(ABC):
 
 
     def capture_working_state(self) -> ActivePruningState:
+        """Return a deep copy of the current working pruning state."""
         if self.working_state is None:
             raise RuntimeError("working_state is not initialized.")
 
@@ -373,6 +410,7 @@ class BaseContext(ABC):
         return out
 
     def commit(self) -> None:
+        """Persist the current working pruning state as the committed base state and apply it to all fold models."""
         if self.base_state is None:
             raise RuntimeError("base_state is not initialized.")
         if self.working_state is None:
@@ -399,6 +437,7 @@ class BaseContext(ABC):
         *,
         also_test: bool = True,
     ) -> ModelSnapshot:
+        """Evaluate quality and resource usage for the current working state and return a populated ModelSnapshot."""
         use_cuda = (str(self.device).lower() == "cuda") and torch.cuda.is_available()
 
         def _val_call() -> QualityResult:
@@ -454,6 +493,7 @@ class BaseContext(ABC):
         *,
         also_test: bool = True,
     ) -> ModelSnapshot:
+        """Apply a pruning callback to the working state and return a snapshot, rolling back on failure."""
         if self.working_state is None:
             raise RuntimeError("working_state is not initialized.")
 
@@ -477,6 +517,7 @@ class BaseContext(ABC):
         *,
         use_working_state: bool = True,
     ) -> QualityResult:
+        """Evaluate the model quality on the specified split and return a QualityResult with metric and timing."""
         split_l = str(split).strip().lower()
         pruning_state = self._get_pruning_state_for_eval(use_working_state=use_working_state)
         active_outer = self.active_outer_fold_runtime
@@ -534,7 +575,7 @@ class BaseContext(ABC):
                     active_outer.outer_model,
                 )
 
-            raise ValueError(f"split muss {SplitName.VAL!r} oder {SplitName.TEST!r} sein.")
+            raise ValueError(f"split must be {SplitName.VAL!r} or {SplitName.TEST!r}.")
 
         finally:
             self._restore_materialized_models(backups)
@@ -544,6 +585,7 @@ class BaseContext(ABC):
         *,
         use_working_state: bool = True,
     ) -> List[np.ndarray]:
+        """Return raw prediction arrays from each inner fold's validation set using the current pruning state."""
         pruning_state = self._get_pruning_state_for_eval(use_working_state=use_working_state)
         active_outer = self.active_outer_fold_runtime
         models = [inner_runtime.model for inner_runtime in active_outer.inner_runtimes]
@@ -577,6 +619,7 @@ class BaseContext(ABC):
         fold: Fold,
         model: Any,
     ) -> QualityResult:
+        """Compute the configured quality metric for a single fold using the given model and return a QualityResult."""
         m = self.metric.lower()
         X_eval = fold.X
         y_true = fold.y
@@ -584,17 +627,17 @@ class BaseContext(ABC):
         if self.dataset.dataset_type == DatasetType.CLASSIFICATION:
             if m not in ClassificationMetric.ALL:
                 raise ValueError(
-                    f"Unbekannte Klassifikationsmetrik: {m}. "
-                    f"Erlaubt: {sorted(ClassificationMetric.ALL)}"
+                    f"Unknown classification metric: {m}. "
+                    f"Allowed: {sorted(ClassificationMetric.ALL)}"
                 )
         elif self.dataset.dataset_type == DatasetType.REGRESSION:
             if m not in RegressionMetric.ALL:
                 raise ValueError(
-                    f"Unbekannte Regressionsmetrik: {m}. "
-                    f"Erlaubt: {sorted(RegressionMetric.ALL)}"
+                    f"Unknown regression metric: {m}. "
+                    f"Allowed: {sorted(RegressionMetric.ALL)}"
                 )
         else:
-            raise ValueError(f"Unbekannter dataset_type: {self.dataset.dataset_type}")
+            raise ValueError(f"Unknown dataset_type: {self.dataset.dataset_type}")
 
         if self.dataset.dataset_type == DatasetType.REGRESSION:
             t0 = time.perf_counter()
@@ -608,7 +651,7 @@ class BaseContext(ABC):
             elif m == RegressionMetric.MAE:
                 val = float(mean_absolute_error(y_true, y_pred))
             else:
-                raise ValueError(f"Nicht unterstützte Regressionsmetrik: {m}")
+                raise ValueError(f"Unsupported regression metric: {m}")
 
             return QualityResult(metric_name=m, metric_value=val, duration_time=dt)
 
@@ -653,11 +696,12 @@ class BaseContext(ABC):
             except ValueError:
                 val = float("inf")
         else:
-            raise ValueError(f"Nicht unterstützte Klassifikationsmetrik: {m}")
+            raise ValueError(f"Unsupported classification metric: {m}")
 
         return QualityResult(metric_name=m, metric_value=val, duration_time=dt)
 
     def is_higher_better(self) -> bool:
+        """Return True if a higher metric value is better, False if lower is better."""
         metric = self.metric.lower()
 
         if metric in {
@@ -678,11 +722,13 @@ class BaseContext(ABC):
         raise ValueError(f"Unknown metric: {metric}")
 
     def is_better(self, new_q: float, old_q: float) -> bool:
+        """Return True if new_q represents an improvement over old_q according to the configured metric direction."""
         if self.is_higher_better():
             return new_q > old_q
         return new_q < old_q
 
     def satisfy_qt(self, q_value: float, qt_abs: float) -> bool:
+        """Return True if q_value meets or surpasses the quality threshold qt_abs in the correct direction."""
         if self.is_higher_better():
             return float(q_value) >= float(qt_abs)
         return float(q_value) <= float(qt_abs)
@@ -693,12 +739,14 @@ class BaseContext(ABC):
         *,
         sample_interval_s: float = 0.005,
     ) -> Tuple[T, int, int]:
+        """Execute fn while sampling RSS memory in a background thread and return (result, rss_before, rss_peak)."""
         proc = psutil.Process(os.getpid())
         rss_before = int(proc.memory_info().rss)
         peak = rss_before
         done = False
 
         def sampler() -> None:
+            """Continuously sample the process RSS and update the peak value until signalled to stop."""
             nonlocal peak
             while not done:
                 rss = int(proc.memory_info().rss)

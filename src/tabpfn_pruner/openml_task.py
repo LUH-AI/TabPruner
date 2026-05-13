@@ -20,7 +20,9 @@ class OpenMLTask:
     metric_reg: Optional[str] = None
     
     def print(self) -> None:
+        """Print a structured summary of the task's metadata to stdout."""
         def short(arr, n=5):
+            """Return a short preview string of arr showing the first n elements and total length."""
             if arr is None:
                 return "None"
             return f"{arr[:n]} ... (len={len(arr)})"

@@ -33,6 +33,7 @@ class Explorer:
         num_active: int,
         seed: int,
     ) -> None:
+        """Initialize an Explorer node with its pruner reference, search range, budget counters, and empty result lists."""
         self.pruner = pruner
 
         self.start_pct = float(start_pct)
@@ -55,6 +56,7 @@ class Explorer:
         self.top_level_success: bool = False
 
     def _make_intervals(self) -> List[Interval]:
+        """Divide the [start_pct, end_pct] range into evenly-spaced Interval objects up to num_intervals wide."""
         effective = min(self.num_intervals, self.num_active)
         if effective <= 0:
             return []
@@ -75,6 +77,7 @@ class Explorer:
         return out
 
     def _inherit_last_from_child(self, child: "Explorer") -> None:
+        """Propagate the child's last accepted interval, top-level success flag, and multi-candidate flag to this node."""
         if child.last_accepted_interval is not None:
             self.last_accepted_interval = child.last_accepted_interval
 
@@ -85,11 +88,13 @@ class Explorer:
             self.had_multi_candidate = True
 
     def iter_accepted_intervals(self) -> Iterable["Interval"]:
+        """Yield all accepted intervals from this node and recursively from all child nodes."""
         yield from self.accepted_intervals
         for child in self.children:
             yield from child.iter_accepted_intervals()
 
     def search(self) -> None:
+        """Evaluate each interval in this node and recursively refine unsuccessful ones in child explorers."""
         if self.intervals_remaining <= 0:
             return
 

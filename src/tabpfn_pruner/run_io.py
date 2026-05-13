@@ -34,9 +34,11 @@ class Tee(io.TextIOBase):
     """
 
     def __init__(self, *streams: io.TextIOBase) -> None:
+        """Store the output streams that will receive duplicated writes."""
         self.streams = streams
 
     def write(self, data: str) -> int:
+        """Write data to all streams and flush each one, returning the number of characters written."""
         for s in self.streams:
             s.write(data)
         for s in self.streams:
@@ -44,6 +46,7 @@ class Tee(io.TextIOBase):
         return len(data)
 
     def flush(self) -> None:
+        """Flush all underlying streams."""
         for s in self.streams:
             s.flush()
 
@@ -54,6 +57,7 @@ class RunIO:
     """
 
     def __init__(self, cfg: RunConfig) -> None:
+        """Initialize RunIO with a run configuration and empty run directory state."""
         self.run_dir: Path
         self.log_path: Path
         self.timestamp: str
@@ -107,16 +111,16 @@ class RunIO:
         if self.cfg.runner is not None:
             src = Path(self.cfg.runner)
             if not src.is_file():
-                print(f"Warnung: Runner-JSON '{src}' existiert nicht und kann nicht kopiert werden.")
+                print(f"Warning: Runner JSON '{src}' does not exist and cannot be copied.")
                 return
 
             dst_path = self.run_dir / f"runner_config_fold_{outer_fold_idx}_{src.name}"
 
             try:
                 shutil.copy2(src, dst_path)
-                print(f"Runner-JSON aus vorherigem Lauf kopiert: {dst_path}")
+                print(f"Runner JSON copied from previous run: {dst_path}")
             except Exception as e:
-                print(f"Warnung: Konnte Runner-JSON '{src}' nicht nach '{dst_path}' kopieren: {e}")
+                print(f"Warning: Could not copy Runner JSON '{src}' to '{dst_path}': {e}")
             return
 
         self.cfg.runner_outer_fold = outer_fold_idx
@@ -126,14 +130,16 @@ class RunIO:
         with open(runner_path, "w", encoding="utf-8") as f:
             json.dump(runner_info, f, indent=2)
 
-        print(f"Runner-JSON gespeichert: {runner_path}")
+        print(f"Runner JSON saved: {runner_path}")
 
     def get_step_dir(self, step_name: str) -> Path:
+        """Return the path to a named step subdirectory within the run directory, creating it if needed."""
         step_dir = self.run_dir / step_name
         step_dir.mkdir(parents=True, exist_ok=True)
         return step_dir
 
     def _get_fold_dir(self, base_dir_name: str, outer_fold_idx: int) -> Path:
+        """Return the path to a per-fold subdirectory under a named base directory, creating it if needed."""
         fold_dir = self.run_dir / base_dir_name / f"fold_{outer_fold_idx}"
         fold_dir.mkdir(parents=True, exist_ok=True)
         return fold_dir
@@ -145,9 +151,11 @@ class RunIO:
         outer_fold_idx: int,
         label: str,
     ) -> str:
+        """Build a unique checkpoint directory name from the global step, fold index, label, and run timestamp."""
         return f"checkpoint{global_step:03d}_fold_{outer_fold_idx}_{label}_{self.timestamp}"
     
     def _serialize_model(self, model: Any) -> bytes:
+        """Serialize a model to raw bytes, using a wrapped checkpoint format for TabICLv2 models."""
         buffer = io.BytesIO()
 
         if self.cfg.context == ContextName.TABICLV2:
@@ -165,6 +173,7 @@ class RunIO:
 
 
     def _restore_model_checkpoint(self, checkpoint: Any) -> Any:
+        """Unwrap a TabICLv2 checkpoint dict and restore its backbone attribute, or return the checkpoint as-is."""
         if (
             isinstance(checkpoint, dict)
             and checkpoint.get("__format__") == "tabiclv2_model_with_backbone_v1"
@@ -183,6 +192,7 @@ class RunIO:
         model: Any,
         pruning_state: Optional[ActivePruningState],
     ) -> Any:
+        """Return a deep copy of the model with pruning applied for TabICLv2, or the original model otherwise."""
         if pruning_state is None:
             return model
 
@@ -190,7 +200,7 @@ class RunIO:
             return model
 
         if pipeline._last_ctx is None:
-            raise RuntimeError("pipeline._last_ctx ist None. Modell kann nicht materialisiert werden.")
+            raise RuntimeError("pipeline._last_ctx is None. Model cannot be materialized.")
 
         model_to_save = copy.deepcopy(model)
 
@@ -212,6 +222,7 @@ class RunIO:
         global_step: int,
         outer_fold_idx: int,
     ) -> str:
+        """Save a model checkpoint for a given snapshot, populate its byte-size fields, and return the checkpoint name."""
         checkpoint_name = self._build_checkpoint_name(
             global_step=global_step,
             outer_fold_idx=outer_fold_idx,
@@ -241,11 +252,12 @@ class RunIO:
         global_step: int,
         outer_fold_idx: int,
     ) -> None:
+        """Save the checkpoint(s) associated with a single pipeline step, dispatching on pruner type."""
         if pruner is None:
             if pipeline.base_snap is None:
-                raise ValueError("pipeline.base_snap ist None.")
+                raise ValueError("pipeline.base_snap is None.")
             if pipeline.base_model is None:
-                raise ValueError("pipeline.base_model ist None.")
+                raise ValueError("pipeline.base_model is None.")
 
             self.save_snapshot_checkpoint(
                 snapshot=pipeline.base_snap,
@@ -299,6 +311,7 @@ class RunIO:
         checkpoint_name: str,
         outer_fold_idx: int,
     ) -> Tuple[int, int, int, int]:
+        """Serialize and write the model and sparse pruning state to disk according to the configured storage modes, returning their raw and zipped byte sizes."""
         fold_dir = self._get_fold_dir("checkpoints", outer_fold_idx)
         step_dir = fold_dir / checkpoint_name
         step_dir.mkdir(parents=True, exist_ok=True)
@@ -350,6 +363,7 @@ class RunIO:
         return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
 
     def _zip_to_bytes(self, data: bytes) -> bytes:
+        """Compress raw bytes with DEFLATE (falling back to STORED) and return the resulting ZIP archive as bytes."""
         buffer = io.BytesIO()
         compression = zipfile.ZIP_DEFLATED
         try:
@@ -367,9 +381,9 @@ class RunIO:
         - final/fold_n/
         """
         if pipeline.final_model is None:
-            raise ValueError("pipeline.final_model ist None und kann nicht gespeichert werden.")
+            raise ValueError("pipeline.final_model is None and cannot be saved.")
         if pipeline.final_snap is None:
-            raise ValueError("pipeline.final_snap ist None und kann nicht gespeichert werden.")
+            raise ValueError("pipeline.final_snap is None and cannot be saved.")
 
         final_dir = self._get_fold_dir("final", outer_fold_idx)
 
@@ -396,7 +410,7 @@ class RunIO:
         pipeline.final_snap.bytes_sparsity_zip = len(zipped_sparse_pruning_bytes)
 
         if not self._last_storage_modes:
-            print("Final nicht gespeichert, da storage_mode leer ist.")
+            print("Final not saved because storage_mode is empty.")
             return str(final_model_path)
 
         if StorageMode.NORMAL in self._last_storage_modes:
@@ -413,7 +427,7 @@ class RunIO:
             with open(final_pruning_state_sparse_zip_path, "wb") as f:
                 f.write(zipped_sparse_pruning_bytes)
 
-        print(f"Final gespeichert: {final_dir}")
+        print(f"Final saved: {final_dir}")
         return str(final_model_path)
 
     def save_step_metadata(
@@ -511,6 +525,7 @@ class RunIO:
         self,
         pruning_state: Optional[ActivePruningState],
     ) -> Dict[str, Any]:
+        """Convert an ActivePruningState into a sparse, serializable dictionary by storing only non-zero mask indices."""
         out: Dict[str, Any] = {
             "__format__": "sparse_pruning_state_v1",
             "__torch_version__": torch.__version__,
@@ -562,9 +577,10 @@ class RunIO:
         *,
         device: Any = None,
     ) -> Optional[ActivePruningState]:
+        """Reconstruct a dense ActivePruningState from a sparse checkpoint dictionary, restoring full mask tensors from stored indices."""
         fmt = sparse_ckpt.get("__format__", "")
         if fmt != "sparse_pruning_state_v1":
-            raise ValueError("Unbekanntes Sparse-Pruning-State-Format.")
+            raise ValueError("Unknown sparse pruning state format.")
 
         if sparse_ckpt.get("is_none", False):
             return None

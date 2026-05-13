@@ -194,7 +194,7 @@ class ExperimenterRunner:
 
                 if attempt >= max_attempts:
                     print(
-                        f"[DB][{label}] Nach {max_attempts} Versuchen nicht gespeichert: {e}"
+                        f"[DB][{label}] Not saved after {max_attempts} attempts: {e}"
                     )
                     return False
 

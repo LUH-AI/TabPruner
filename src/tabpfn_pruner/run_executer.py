@@ -23,6 +23,7 @@ class RunExecuter:
     """
 
     def __init__(self) -> None:
+        """Initialise empty pipeline state and thread-tracking list."""
         self.pipeline: PrunerPipeline
         self.pipelines: List[Tuple[int, PrunerPipeline]] = []
         self.io: RunIO
@@ -30,6 +31,7 @@ class RunExecuter:
         self._save_threads: List[threading.Thread] = []
 
     def _compute_qt_abs(self, base_quality_result: QualityResult, qt_pct: float) -> float:
+        """Compute the absolute quality threshold by applying qt_pct degradation to the baseline metric."""
         qt_factor = qt_pct / 100.0
         metric = base_quality_result.metric_name.lower()
 
@@ -48,9 +50,10 @@ class RunExecuter:
         }:
             return base_quality_result.metric_value * (1.0 + qt_factor)
 
-        raise ValueError(f"Unbekannte Metrik für QT-Berechnung: {metric}")
+        raise ValueError(f"Unknown metric for QT computation: {metric}")
 
     def _get_outer_folds_to_run(self, cfg: RunConfig, total_outer: int) -> List[int]:
+        """Return the list of outer fold indices to execute based on the runner_outer_fold setting."""
         runner_outer_fold = cfg.runner_outer_fold
 
         if runner_outer_fold is None or runner_outer_fold == -1:
@@ -58,13 +61,14 @@ class RunExecuter:
 
         if runner_outer_fold < 0 or runner_outer_fold >= total_outer:
             raise ValueError(
-                f"runner_outer_fold={runner_outer_fold} ist ungültig. "
-                f"Erlaubt sind -1 oder Werte von 0 bis {total_outer - 1}."
+                f"runner_outer_fold={runner_outer_fold} is invalid. "
+                f"Allowed values are -1 or 0 to {total_outer - 1}."
             )
 
         return [runner_outer_fold]
 
     def _join_save_threads(self) -> None:
+        """Wait for all background save threads to finish and clear the thread list."""
         for th in self._save_threads:
             th.join()
         self._save_threads.clear()
@@ -77,6 +81,7 @@ class RunExecuter:
             Callable[[PrunerPipeline, Optional[BasePruner], int, int], None]
         ] = None,
     ) -> None:
+        """Execute the full pruning pipeline for all outer folds specified in cfg."""
         CLI.configure(verbose=cfg.debug_print)
 
         self.io = RunIO(cfg)
@@ -89,14 +94,14 @@ class RunExecuter:
         with self.io.logging_to_file():
             if cfg.mode in {RunMode.TASK, RunMode.TABARENA}:
                 if cfg.openml_task_id is None:
-                    raise ValueError(f"mode='{cfg.mode}' benötigt openml_task_id.")
+                    raise ValueError(f"mode='{cfg.mode}' requires openml_task_id.")
                 task = OpenMLTaskBuilder().build_task(cfg.openml_task_id)
 
             self.ctx = ContextBuilder.build_context(cfg, task=task)
 
             total_outer = len(self.ctx.outer_fold_runtimes)
             if total_outer <= 0:
-                raise ValueError("Keine outer_fold_runtimes vorhanden.")
+                raise ValueError("No outer_fold_runtimes available.")
 
             outer_folds_to_run = self._get_outer_folds_to_run(cfg, total_outer)
 
@@ -133,7 +138,9 @@ class RunExecuter:
                     global_step: int,
                     outer_fold_idx: int,
                 ) -> None:
+                    """Spawn a background thread to persist the completed pipeline step and invoke the callback."""
                     def worker() -> None:
+                        """Save the pipeline step, invoke the optional callback, and release the pruner model."""
                         self.io.save_pipeline_step(
                             pipeline=pipeline_obj,
                             pruner=pruner,

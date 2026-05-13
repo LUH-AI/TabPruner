@@ -73,6 +73,7 @@ class AppConfig:
 class AppConfigLoader:
     @classmethod
     def load(cls, path: str) -> AppConfig:
+        """Parse a YAML config file at the given path and return a fully validated AppConfig instance."""
         with open(path, "r", encoding="utf-8") as f:
             raw = yaml.safe_load(f)
 
@@ -126,18 +127,21 @@ class AppConfigLoader:
 
     @staticmethod
     def _parse_bool(raw: Any) -> bool:
+        """Return the raw value if it is already a bool, otherwise raise ValueError."""
         if isinstance(raw, bool):
             return raw
-        raise ValueError(f"Ungültiger Bool-Wert: {raw!r}")
+        raise ValueError(f"Invalid bool value: {raw!r}")
 
     @staticmethod
     def _parse_optional_int(raw: Any) -> Optional[int]:
+        """Return None if raw is None, otherwise cast it to int."""
         if raw is None:
             return None
         return int(raw)
 
     @staticmethod
     def _parse_optional_str(raw: Any) -> Optional[str]:
+        """Return None if raw is None or blank, otherwise return it as a stripped string."""
         if raw is None:
             return None
         value = str(raw).strip()
@@ -145,6 +149,7 @@ class AppConfigLoader:
 
     @staticmethod
     def _parse_optional_upper(raw: Any) -> Optional[str]:
+        """Return None if raw is None or blank, otherwise return it as a stripped, uppercased string."""
         if raw is None:
             return None
         value = str(raw).strip().upper()
@@ -152,76 +157,85 @@ class AppConfigLoader:
 
     @staticmethod
     def _parse_qt_pct(raw: Any) -> float:
+        """Parse and validate a quantile percentage value, requiring it to be in the range [0, 100)."""
         value = float(raw)
         if not (0.0 <= value < 100.0):
-            raise ValueError("qt_pct muss im Intervall [0, 100) liegen.")
+            raise ValueError("qt_pct must be in the interval [0, 100).")
         return value
 
     @staticmethod
     def _parse_mode(raw: Any) -> str:
+        """Validate and return the run mode string, raising ValueError if it is not in RunMode.ALL."""
         value = str(raw).strip().lower()
         if value not in RunMode.ALL:
-            raise ValueError(f"Unbekannter mode: {value}")
+            raise ValueError(f"Unknown mode: {value}")
         return value
 
     @staticmethod
     def _parse_backend(raw: Any) -> str:
+        """Validate and return the execution backend string, raising ValueError if it is not in ExecutionBackend.ALL."""
         value = str(raw).strip().lower()
         if value not in ExecutionBackend.ALL:
-            raise ValueError(f"Unbekannter backend: {value}")
+            raise ValueError(f"Unknown backend: {value}")
         return value
 
     @staticmethod
     def _parse_iterator(raw: Any) -> str:
+        """Validate and return the iterator type string, raising ValueError if it is not in IteratorType.ALL."""
         value = str(raw).strip().lower()
         if value not in IteratorType.ALL:
-            raise ValueError(f"Unbekannter iterator: {value}")
+            raise ValueError(f"Unknown iterator: {value}")
         return value
 
     @staticmethod
     def _parse_metric_cl(raw: Any) -> str:
+        """Validate and return the classification metric string, raising ValueError if it is not in ClassificationMetric.ALL."""
         value = str(raw).strip().lower()
         if value not in ClassificationMetric.ALL:
-            raise ValueError(f"Unbekannte Cl Metrik: {value}")
+            raise ValueError(f"Unknown classification metric: {value}")
         return value
 
     @staticmethod
     def _parse_metric_reg(raw: Any) -> str:
+        """Validate and return the regression metric string, raising ValueError if it is not in RegressionMetric.ALL."""
         value = str(raw).strip().lower()
         if value not in RegressionMetric.ALL:
-            raise ValueError(f"Unbekannte Reg Metrik: {value}")
+            raise ValueError(f"Unknown regression metric: {value}")
         return value
 
     @staticmethod
     def _parse_qt_avg(raw: Any) -> str:
+        """Validate and return the quantile-threshold averaging mode string, raising ValueError if it is not in QTAverage.ALL."""
         value = str(raw).strip().lower()
         if value not in QTAverage.ALL:
-            raise ValueError(f"Unbekannter qt_avg: {value}")
+            raise ValueError(f"Unknown qt_avg: {value}")
         return value
 
     @staticmethod
     def _parse_context(raw: Any) -> str:
+        """Validate and return the context name string, raising ValueError if it is not in ContextName.ALL."""
         value = str(raw).strip()
         if value not in ContextName.ALL:
-            raise ValueError(f"Unbekannter context: {value}")
+            raise ValueError(f"Unknown context: {value}")
         return value
 
     @staticmethod
     def _parse_pruners(raw: Any) -> List[str]:
+        """Parse, validate, and deduplicate a list of pruner name strings, raising ValueError for unknown or empty values."""
         if isinstance(raw, list):
             values = [str(x).strip().upper() for x in raw if str(x).strip()]
         else:
-            raise ValueError("pruners muss eine Liste sein.")
+            raise ValueError("pruners must be a list.")
 
         if not values:
-            raise ValueError("pruners darf nicht leer sein.")
+            raise ValueError("pruners must not be empty.")
 
         seen = set()
         result = []
 
         for value in values:
             if value not in PrunerName.ALL:
-                raise ValueError(f"Unbekannter Pruner: {value}")
+                raise ValueError(f"Unknown pruner: {value}")
             if value not in seen:
                 seen.add(value)
                 result.append(value)
@@ -230,11 +244,12 @@ class AppConfigLoader:
 
     @staticmethod
     def _parse_pipeline_order(raw: Any) -> Optional[List[str]]:
+        """Parse an optional list of pipeline stage names, returning None for null or empty input and raising ValueError for duplicates."""
         if raw is None:
             return None
 
         if not isinstance(raw, list):
-            raise ValueError("pipeline_order muss eine Liste oder null sein.")
+            raise ValueError("pipeline_order must be a list or null.")
 
         values = [str(x).strip().upper() for x in raw if str(x).strip()]
 
@@ -242,17 +257,18 @@ class AppConfigLoader:
             return None
 
         if len(set(values)) != len(values):
-            raise ValueError("pipeline_order darf keine Duplikate enthalten.")
+            raise ValueError("pipeline_order must not contain duplicates.")
 
         return values
 
     @staticmethod
     def _parse_storage_mode(raw: Any) -> List[str]:
+        """Parse and deduplicate a list of storage mode strings, raising ValueError for unknown values."""
         if raw is None:
             return []
 
         if not isinstance(raw, list):
-            raise ValueError("storage_mode muss eine Liste sein.")
+            raise ValueError("storage_mode must be a list.")
 
         values: List[str] = []
         seen = set()
@@ -260,7 +276,7 @@ class AppConfigLoader:
         for item in raw:
             value = str(item).strip().lower()
             if value not in StorageMode.ALL:
-                raise ValueError(f"Ungültiger storage_mode: {value}")
+                raise ValueError(f"Invalid storage_mode: {value}")
             if value not in seen:
                 seen.add(value)
                 values.append(value)

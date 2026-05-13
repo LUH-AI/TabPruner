@@ -52,28 +52,32 @@ class RunConfig:
     storage_mode: List[str] = field(default_factory=list)
 
     def __str__(self) -> str:
+        """Return a human-readable multi-line string of all RunConfig fields."""
         params = asdict(self)
         lines = [f"  {k}: {v}" for k, v in params.items()]
         return "RunConfig:\n" + "\n".join(lines)
 
     @property
     def has_explicit_pipeline(self) -> bool:
+        """Return True when pipeline_steps has been explicitly provided rather than discovered."""
         return self.pipeline_steps is not None
 
     def get_task_metric(self, openml_task: OpenMLTask) -> str:
+        """Return the appropriate metric name for the given OpenML task based on its dataset type."""
         if openml_task.dataset_type == 2:
             if self.metric_reg is None:
-                raise ValueError("metric_reg ist nicht gesetzt.")
+                raise ValueError("metric_reg is not set.")
             return self.metric_reg
 
         if openml_task.dataset_type == 1:
             if self.metric_cl is None:
-                raise ValueError("metric_cl ist nicht gesetzt.")
+                raise ValueError("metric_cl is not set.")
             return self.metric_cl
 
-        raise ValueError(f"Unbekannter dataset_type: {openml_task.dataset_type}")
+        raise ValueError(f"Unknown dataset_type: {openml_task.dataset_type}")
 
     def validate(self) -> None:
+        """Raise ValueError if any required fields for the current mode or iterator are missing."""
         self._validate_mode_requirements()
 
         if self.mode == RunMode.RESTORE:
@@ -83,68 +87,72 @@ class RunConfig:
         self._validate_iterator_requirements()
 
     def _validate_mode_requirements(self) -> None:
+        """Check that all fields required by the active run mode are present."""
         if self.mode == RunMode.TABARENA:
             if self.tabarena_suite_id is None:
-                raise ValueError("mode='tabarena' benötigt tabarena_suite_id.")
+                raise ValueError("mode='tabarena' requires tabarena_suite_id.")
             if self.openml_task_id is None:
-                raise ValueError("mode='tabarena' benötigt openml_task_id.")
+                raise ValueError("mode='tabarena' requires openml_task_id.")
             return
 
         if self.mode == RunMode.TASK:
             if self.openml_task_id is None:
-                raise ValueError("mode='task' benötigt openml_task_id.")
+                raise ValueError("mode='task' requires openml_task_id.")
             return
 
         if self.mode == RunMode.DATASET:
             if self.openml_dataset_id is None:
-                raise ValueError("mode='dataset' benötigt openml_dataset_id.")
+                raise ValueError("mode='dataset' requires openml_dataset_id.")
             return
 
         if self.mode == RunMode.RUNNER:
             if self.runner is None:
-                raise ValueError("mode='runner' benötigt runner.")
+                raise ValueError("mode='runner' requires runner.")
             if not self.pipeline_steps:
-                raise ValueError("mode='runner' benötigt pipeline_steps.")
+                raise ValueError("mode='runner' requires pipeline_steps.")
             return
 
         if self.mode == RunMode.RESTORE:
             if self.openml_dataset_id is None:
-                raise ValueError("mode='restore' benötigt openml_dataset_id.")
+                raise ValueError("mode='restore' requires openml_dataset_id.")
             if not self.context:
-                raise ValueError("mode='restore' benötigt context.")
+                raise ValueError("mode='restore' requires context.")
             return
 
-        raise ValueError(f"Unbekannter mode: {self.mode}")
+        raise ValueError(f"Unknown mode: {self.mode}")
 
     def _validate_restore_requirements(self) -> None:
+        """Verify that context and at least one metric are set for restore mode."""
         if self.context not in ContextName.ALL:
             raise ValueError(
-                f"Ungültiger context für restore: {self.context!r}. "
-                f"Erlaubt sind: {sorted(ContextName.ALL)}"
+                f"Invalid context for restore: {self.context!r}. "
+                f"Allowed values are: {sorted(ContextName.ALL)}"
             )
 
         if self.metric_cl is None and self.metric_reg is None:
-            raise ValueError("mode='restore' benötigt mindestens metric_cl oder metric_reg.")
+            raise ValueError("mode='restore' requires at least metric_cl or metric_reg.")
 
     def _validate_iterator_requirements(self) -> None:
+        """Check that all fields required by the active iterator type are present."""
         if self.iterator == IteratorType.FIXED:
             if not self.pipeline_order:
-                raise ValueError("iterator='fixed' benötigt pipeline_order.")
+                raise ValueError("iterator='fixed' requires pipeline_order.")
             return
 
         if self.iterator == IteratorType.SEARCH:
             if not self.pruners:
-                raise ValueError("iterator='search' benötigt mindestens einen Pruner.")
+                raise ValueError("iterator='search' requires at least one pruner.")
             return
 
         if self.iterator == IteratorType.RUNNER:
             if not self.pipeline_steps:
-                raise ValueError("iterator='runner' benötigt pipeline_steps.")
+                raise ValueError("iterator='runner' requires pipeline_steps.")
             return
 
-        raise ValueError(f"Unbekannter iterator: {self.iterator}")
+        raise ValueError(f"Unknown iterator: {self.iterator}")
 
     def to_runner_json(self, pipeline: PrunerPipeline) -> Dict[str, Any]:
+        """Serialise this config and the given pipeline's steps into a runner JSON-compatible dict."""
         parameters = {
             "mode": self.mode,
             "seed": self.seed,

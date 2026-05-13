@@ -29,6 +29,7 @@ class PrunerIntervalState(PrunerState):
     done: bool = False
 
     def __post_init__(self) -> None:
+        """Validate and normalise all interval-state fields after dataclass initialisation."""
         self.min_intervals = int(self.min_intervals)
         self.max_depth = int(self.max_depth)
 
@@ -44,10 +45,12 @@ class PrunerIntervalState(PrunerState):
             self.attempts_left = int(self.attempts_per_width)
 
     def current_num_intervals(self) -> int:
+        """Return the current number of intervals, capped at max_intervals_limit."""
         val = int(self.width_schedule[self.idx]) * int(self.mult)
         return min(val, self.max_intervals_limit)
 
     def _advance_width(self) -> None:
+        """Move to the next entry in the width schedule, wrapping with a multiplier increase and marking done if the limit is reached."""
         self.idx += 1
         if self.idx >= len(self.width_schedule):
             self.idx = 0
@@ -60,6 +63,7 @@ class PrunerIntervalState(PrunerState):
         self.attempts_left = int(self.attempts_per_width)
 
     def _decrement_attempt(self) -> None:
+        """Consume one pruning attempt and advance the width schedule when all attempts for the current width are exhausted."""
         self.attempts_left -= 1
         if self.attempts_left <= 0:
             self._advance_width()

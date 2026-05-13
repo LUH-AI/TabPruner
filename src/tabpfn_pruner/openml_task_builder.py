@@ -15,11 +15,13 @@ from paths import project_path
 
 class OpenMLTaskBuilder:
     def get_task_ids_from_suite(self, suite_id: int) -> List[int]:
+        """Return the list of integer task IDs belonging to the given OpenML benchmark suite."""
         suite = self._load_suite(int(suite_id))
         #return [363621] #[363621, 363629] Reg: 363625
         return [int(task_id) for task_id in suite.tasks]
 
     def build_task(self, openml_task_id: int) -> OpenMLTask:
+        """Build an OpenMLTask from the cache or by fetching metadata from OpenML, then cache and return it."""
         task_id = int(openml_task_id)
 
         cache = self._load_tasks_cache()
@@ -54,6 +56,7 @@ class OpenMLTaskBuilder:
 
     @classmethod
     def _load_suite(cls, suite_id: int) -> OpenMLBenchmarkSuite:
+        """Load an OpenML benchmark suite from a local pickle cache or download and cache it if absent."""
         path = cls._suite_cache_path(suite_id)
         print("Saving suite to:", path.resolve())
 
@@ -70,6 +73,7 @@ class OpenMLTaskBuilder:
         return suite
 
     def _build_task_from_openml(self, task_id: int) -> OpenMLTask:
+        """Fetch task and dataset metadata from OpenML and construct a fully populated OpenMLTask object."""
         task = openml.tasks.get_task(task_id)
         dataset = openml.datasets.get_dataset(task.dataset_id)
 
@@ -88,7 +92,7 @@ class OpenMLTaskBuilder:
         elif dataset_type == DatasetType.REGRESSION:
             metric_reg = RegressionMetric.RMSE
         else:
-            raise ValueError(f"Unbekannter dataset_type für Task {task_id}: {dataset_type}")
+            raise ValueError(f"Unknown dataset_type for task {task_id}: {dataset_type}")
 
         return OpenMLTask(
             openml_task_id=int(task_id),
@@ -103,6 +107,7 @@ class OpenMLTaskBuilder:
 
     @staticmethod
     def _extract_target_name(task: Any, dataset: Any) -> str:
+        """Return the target column name from the task or dataset, raising ValueError if neither provides one."""
         target_name = getattr(task, "target_name", None)
         if target_name is not None and str(target_name).strip():
             return str(target_name)
@@ -111,10 +116,11 @@ class OpenMLTaskBuilder:
         if default_target is not None and str(default_target).strip():
             return str(default_target)
 
-        raise ValueError(f"Für Task {task.task_id} konnte keine Target-Spalte bestimmt werden.")
+        raise ValueError(f"Could not determine target column for task {task.task_id}.")
 
     @staticmethod
     def _infer_dataset_type(task: Any) -> int:
+        """Determine whether a task is classification or regression by inspecting its task_type or task_type_id attribute."""
         raw_type = getattr(task, "task_type", None)
         if raw_type is not None:
             raw_type_s = str(raw_type).strip().lower()
@@ -131,10 +137,11 @@ class OpenMLTaskBuilder:
             if "regression" in raw_type_id_s:
                 return DatasetType.REGRESSION
 
-        raise ValueError(f"Task-Typ konnte nicht interpretiert werden für Task {task.task_id}.")
+        raise ValueError(f"Task type could not be determined for task {task.task_id}.")
 
     @staticmethod
     def _extract_num_classes(dataset: Any, dataset_type: int) -> Optional[int]:
+        """Return the number of classes for a classification dataset from its OpenML qualities, or None for regression or missing data."""
         if dataset_type != DatasetType.CLASSIFICATION:
             return None
 
@@ -154,14 +161,17 @@ class OpenMLTaskBuilder:
 
     @staticmethod
     def _suite_cache_path(suite_id: int) -> Path:
+        """Return the local pickle file path used to cache a benchmark suite by its id."""
         return project_path("openml", "suites", f"suite_id_{int(suite_id)}.pkl")
 
     @staticmethod
     def _tasks_cache_path() -> Path:
+        """Return the local JSON file path used to cache per-task metadata."""
         return project_path("openml", "tasks", "tasks.json")
 
     @classmethod
     def _load_tasks_cache(cls) -> Dict[str, Any]:
+        """Load the tasks JSON cache from disk and return it as a dict, or return an empty dict if the file does not exist."""
         path = cls._tasks_cache_path()
 
         if not path.exists():
@@ -173,13 +183,14 @@ class OpenMLTaskBuilder:
 
         if not isinstance(data, dict):
             raise ValueError(
-                f"Ungültiges Format in tasks.json: erwartet Dict, bekam {type(data).__name__}"
+                f"Invalid format in tasks.json: expected dict, got {type(data).__name__}"
             )
 
         return data
 
     @classmethod
     def _save_tasks_cache(cls, data: Dict[str, Any]) -> None:
+        """Serialize the tasks dict to the JSON cache file, creating parent directories as needed."""
         path = cls._tasks_cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
 

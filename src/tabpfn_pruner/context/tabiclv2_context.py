@@ -28,19 +28,23 @@ from pruner.passthrough_bock import BasePassthroughBlock, PassthroughBlockTabICL
 class TabICLv2_Context(BaseContext):
     @property
     def context_name(self) -> str:
+        """Return the context name identifier for the TabICLv2 model."""
         return ContextName.TABICLV2
 
     def load_state_dict(self, state: dict, model: Optional[Any] = None) -> None:
+        """Load a deep copy of the given state dictionary into the model backbone."""
         self.find_backbone(model=model).load_state_dict(copy.deepcopy(state))
 
     def predict_for_quality(self, model: Any, X: pd.DataFrame) -> np.ndarray:
+        """Return predictions from a TabICL classifier or regressor for quality assessment."""
         if isinstance(model, TabICLClassifier):
             return np.asarray(model.predict_proba(X))
         if isinstance(model, TabICLRegressor):
             return np.asarray(model.predict(X))
-        raise RuntimeError("Kein unterstütztes TabICL-Modell gefunden.")
+        raise RuntimeError("No supported TabICL model found.")
 
     def find_backbone(self, model: Optional[Any] = None) -> nn.Module:
+        """Locate and return the PyTorch nn.Module backbone within the given or stored model."""
         active_model = self.model if model is None else model
 
         preferred_attrs = [
@@ -68,9 +72,10 @@ class TabICLv2_Context(BaseContext):
             if isinstance(candidate, nn.Module):
                 return candidate
 
-        raise RuntimeError("Kein PyTorch-Backbone im TabICLv2-Modell gefunden.")
+        raise RuntimeError("No PyTorch backbone found in TabICLv2 model.")
 
     def has_initialized_backbone(self, model: Optional[Any] = None) -> bool:
+        """Return True if the model has an accessible, initialized PyTorch backbone."""
         try:
             backbone = self.find_backbone(model=model)
         except Exception:
@@ -78,9 +83,11 @@ class TabICLv2_Context(BaseContext):
         return isinstance(backbone, nn.Module)
 
     def snapshot_state_dict(self, model: Optional[Any] = None) -> dict:
+        """Return a deep copy of the backbone's current state dictionary."""
         return copy.deepcopy(self.find_backbone(model=model).state_dict())
 
     def _get_module_by_path(self, path: str, model: Optional[Any] = None) -> nn.Module:
+        """Traverse the backbone by a dot-separated path and return the target submodule."""
         module: nn.Module = self.find_backbone(model=model)
         if not path:
             return module
@@ -98,9 +105,10 @@ class TabICLv2_Context(BaseContext):
         path: str,
         model: Optional[Any] = None,
     ) -> Tuple[nn.Module, str]:
+        """Return the parent module and the final attribute name for a dot-separated path."""
         parts = path.split(".")
         if not parts:
-            raise RuntimeError("Leerer Pfad ist ungültig.")
+            raise RuntimeError("Empty path is invalid.")
 
         parent_path = ".".join(parts[:-1])
         name = parts[-1]
@@ -116,6 +124,7 @@ class TabICLv2_Context(BaseContext):
         self,
         model: Optional[Any] = None,
     ) -> List[Tuple[str, nn.Linear]]:
+        """Return a list of (name, module) pairs for all prunable MLP linear layers in the backbone."""
         modules: List[Tuple[str, nn.Linear]] = []
 
         for name, module in self.find_backbone(model=model).named_modules():
@@ -131,14 +140,16 @@ class TabICLv2_Context(BaseContext):
             modules.append((name, module))
 
         if not modules:
-            raise RuntimeError("Keine prunablen MLP-Linear-Module im TabICLv2-Backbone gefunden.")
+            raise RuntimeError("No prunable MLP linear modules found in TabICLv2 backbone.")
 
         return modules
 
     def iter_prunable_linear_modules(self, model: Optional[Any] = None) -> List[nn.Linear]:
+        """Return a list of all prunable MLP linear modules in the backbone."""
         return [module for _, module in self._iter_prunable_linear_named_modules(model=model)]
 
     def iter_all_linear_modules(self, model: Optional[Any] = None) -> List[nn.Linear]:
+        """Return a list of all nn.Linear modules with valid weight tensors in the backbone."""
         modules: List[nn.Linear] = []
         for _, module in self.find_backbone(model=model).named_modules():
             if isinstance(module, nn.Linear) and hasattr(module, "weight") and isinstance(module.weight, torch.Tensor):
@@ -146,6 +157,7 @@ class TabICLv2_Context(BaseContext):
         return modules
 
     def _get_block_container(self, model: Optional[Any] = None) -> nn.ModuleList:
+        """Return the transformer block container at 'icl_predictor.tf_icl.blocks' in the backbone."""
         backbone = self.find_backbone(model=model)
         blocks = getattr(
             getattr(getattr(backbone, "icl_predictor", None), "tf_icl", None),
@@ -155,7 +167,7 @@ class TabICLv2_Context(BaseContext):
 
         if not isinstance(blocks, nn.ModuleList):
             raise RuntimeError(
-                "Kein Block-Container 'icl_predictor.tf_icl.blocks' im TabICLv2-Backbone gefunden."
+                "No block container 'icl_predictor.tf_icl.blocks' found in TabICLv2 backbone."
             )
 
         return blocks
@@ -164,6 +176,7 @@ class TabICLv2_Context(BaseContext):
         self,
         model: Optional[Any] = None,
     ) -> ActivePruningState:
+        """Snapshot the current pruning state of all transformer blocks and their MLP weight masks."""
         blocks = self._get_block_container(model=model)
         state_blocks: List[ActiveTransformerBlockState] = []
 
@@ -182,7 +195,7 @@ class TabICLv2_Context(BaseContext):
                     mlp_module = self._get_module_by_path(mlp_path, model=model)
 
                     if not isinstance(mlp_module, nn.Linear):
-                        raise RuntimeError(f"{mlp_path} ist kein nn.Linear.")
+                        raise RuntimeError(f"{mlp_path} is not an nn.Linear.")
 
                     with torch.no_grad():
                         mask = (mlp_module.weight != 0).to(
@@ -205,6 +218,7 @@ class TabICLv2_Context(BaseContext):
         pruning_state: Optional[ActivePruningState],
         model: Optional[Any] = None,
     ) -> dict:
+        """Create a backup of all blocks and MLP tensors that would be modified by the given pruning state."""
         if pruning_state is None:
             return {
                 "blocks": {},
@@ -220,7 +234,7 @@ class TabICLv2_Context(BaseContext):
         for block_state in pruning_state.blocks:
             parts = block_state.path.split(".")
             if len(parts) < 1:
-                raise RuntimeError(f"Ungültiger block path: {block_state.path}")
+                raise RuntimeError(f"Invalid block path: {block_state.path}")
 
             block_idx = int(parts[-1])
 
@@ -243,7 +257,7 @@ class TabICLv2_Context(BaseContext):
                 mlp_module = self._get_module_by_path(mlp_state.path, model=model)
 
                 if not isinstance(mlp_module, nn.Linear):
-                    raise RuntimeError(f"{mlp_state.path} ist kein nn.Linear.")
+                    raise RuntimeError(f"{mlp_state.path} is not an nn.Linear.")
 
                 saved: Dict[str, torch.Tensor] = {
                     "weight": mlp_module.weight.detach().clone()
@@ -264,6 +278,7 @@ class TabICLv2_Context(BaseContext):
         backup: Any,
         model: Optional[Any] = None,
     ) -> None:
+        """Restore previously backed-up blocks and MLP weight tensors into the model."""
         if not backup:
             return
 
@@ -281,7 +296,7 @@ class TabICLv2_Context(BaseContext):
             mlp_module = self._get_module_by_path(path, model=model)
 
             if not isinstance(mlp_module, nn.Linear):
-                raise RuntimeError(f"{path} ist kein nn.Linear.")
+                raise RuntimeError(f"{path} is not an nn.Linear.")
 
             with torch.no_grad():
                 mlp_module.weight.copy_(saved["weight"])
@@ -294,6 +309,7 @@ class TabICLv2_Context(BaseContext):
         pruning_state: Optional[ActivePruningState] = None,
         model: Optional[Any] = None,
     ) -> None:
+        """Apply the pruning state to the model by zeroing masked weights and replacing removed blocks with passthroughs."""
         state = pruning_state if pruning_state is not None else self.current_pruning_state
         if state is None:
             return
@@ -315,7 +331,7 @@ class TabICLv2_Context(BaseContext):
                 mlp_module = self._get_module_by_path(mlp_state.path, model=model)
 
                 if not isinstance(mlp_module, nn.Linear):
-                    raise RuntimeError(f"{mlp_state.path} ist kein nn.Linear.")
+                    raise RuntimeError(f"{mlp_state.path} is not an nn.Linear.")
 
                 with torch.no_grad():
                     mask = mlp_state.mask.to(
@@ -329,6 +345,7 @@ class TabICLv2_Context(BaseContext):
                         mlp_module.bias.mul_(row_active.to(device=mlp_module.bias.device))
 
     def _count_active_outputs(self, module: nn.Linear) -> int:
+        """Count the number of output rows in an nn.Linear that have at least one non-zero weight or bias value."""
         weight = module.weight
         mask = getattr(module, "weight_mask", None)
         active_mask = mask if mask is not None else (weight != 0)
@@ -342,10 +359,12 @@ class TabICLv2_Context(BaseContext):
         return int(row_active.sum().item())
 
     def _count_active_outputs_from_mask(self, mask: torch.Tensor) -> int:
+        """Count the number of output rows with at least one non-zero entry in the given weight mask."""
         row_active = (mask.view(mask.size(0), -1) != 0).any(dim=1)
         return int(row_active.sum().item())
 
     def _iter_active_state_mlps(self) -> List[ActiveMLPState]:
+        """Return a flat list of MLP states for all non-removed blocks in the current pruning state."""
         if self.current_pruning_state is None:
             raise RuntimeError("working_state is not initialized.")
 
@@ -359,6 +378,7 @@ class TabICLv2_Context(BaseContext):
         return mlps
 
     def get_current_weights_abs(self, model: Optional[Any] = None) -> int:
+        """Return the total number of parameters in the backbone, including all weights and biases."""
         total = 0
         for param in self.find_backbone(model=model).parameters():
             if param is not None:
@@ -366,6 +386,7 @@ class TabICLv2_Context(BaseContext):
         return int(total)
 
     def get_current_weights_prunable(self, model: Optional[Any] = None) -> int:
+        """Return the count of non-zero weights across all prunable MLP linear modules."""
         if model is not None:
             total = 0
             with torch.no_grad():
@@ -384,12 +405,14 @@ class TabICLv2_Context(BaseContext):
         return int(total)
 
     def get_current_structures_abs(self, model: Optional[Any] = None) -> int:
+        """Return the total number of output rows across all prunable MLP linear modules."""
         total = 0
         for module in self.iter_prunable_linear_modules(model=model):
             total += int(module.weight.size(0))
         return int(total)
 
     def get_current_structures_prunable(self, model: Optional[Any] = None) -> int:
+        """Return the count of active (non-zero) output structures across all prunable MLP linear modules."""
         if model is not None:
             total = 0
             with torch.no_grad():
@@ -408,6 +431,7 @@ class TabICLv2_Context(BaseContext):
         return int(total)
 
     def get_current_weights_active_abs(self, model: Optional[Any] = None) -> int:
+        """Return the total count of non-zero parameter values across the entire backbone."""
         if model is not None:
             total = 0
             with torch.no_grad():
@@ -423,6 +447,7 @@ class TabICLv2_Context(BaseContext):
         return int(base_active_total - base_prunable_active + state_prunable_active)
 
     def get_current_structures_active_abs(self, model: Optional[Any] = None) -> int:
+        """Return the total count of active output structures across all linear modules in the backbone."""
         if model is not None:
             total = 0
             with torch.no_grad():
@@ -442,6 +467,7 @@ class TabICLv2_Context(BaseContext):
         seed: Optional[int] = None,
         model: Optional[Any] = None,
     ) -> WeightView:
+        """Build and return a shuffled WeightView of all non-zero weight indices across active MLP layers."""
         if self.current_pruning_state is None:
             raise RuntimeError("working_state is not initialized.")
 
@@ -513,6 +539,7 @@ class TabICLv2_Context(BaseContext):
         seed: Optional[int] = None,
         model: Optional[Any] = None,
     ) -> StructView:
+        """Build and return a shuffled StructView of all active output-row indices across active MLP layers."""
         if self.current_pruning_state is None:
             raise RuntimeError("working_state is not initialized.")
 
@@ -544,6 +571,7 @@ class TabICLv2_Context(BaseContext):
         return StructView(active_structs=active_structs)
 
     def get_transformer_blocks(self, model: Optional[Any] = None) -> TransformerBlockView:
+        """Return a TransformerBlockView wrapping all transformer blocks in the backbone."""
         blocks = self._get_block_container(model=model)
 
         return TransformerBlockView(
@@ -553,9 +581,11 @@ class TabICLv2_Context(BaseContext):
         )
 
     def get_passthrough_block(self, template: Optional[nn.Module] = None) -> BasePassthroughBlock:
+        """Create and return a TabICL-specific passthrough block based on the given template module."""
         return PassthroughBlockTabICL(template=template)
 
     def print_model_overview(self, max_lines: int = 400, model: Optional[Any] = None) -> None:
+        """Print a formatted overview of all named modules in the backbone, up to max_lines lines."""
         backbone = self.find_backbone(model=model)
 
         print("\n" + "=" * 100)
@@ -585,6 +615,7 @@ class TabICLv2_Context(BaseContext):
         print("=" * 100 + "\n")
 
     def print_all_linear_modules(self, model: Optional[Any] = None) -> None:
+        """Print the name, weight shape, and bias shape of every nn.Linear module in the backbone."""
         backbone = self.find_backbone(model=model)
 
         print("\n" + "=" * 100)
@@ -617,6 +648,7 @@ class TabICLv2_Context(BaseContext):
         print("=" * 100 + "\n")
 
     def print_prunable_overview(self, model: Optional[Any] = None) -> None:
+        """Print the name and weight shape of each prunable MLP linear module in the backbone."""
         selected = self._iter_prunable_linear_named_modules(model=model)
 
         print("\n" + "=" * 100)

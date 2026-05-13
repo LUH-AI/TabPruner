@@ -20,6 +20,7 @@ class PrunerStateManager:
         width_schedule: Optional[List[int]] = None,
         attempts_per_width_by_shortname: Optional[dict[str, int]] = None,
     ) -> None:
+        """Initialise the manager with shared schedule parameters and an empty state registry."""
         self._states: Dict[str, PrunerState] = {}
 
         self.min_intervals = min_intervals
@@ -33,9 +34,11 @@ class PrunerStateManager:
 
     @staticmethod
     def _key(shortname: str) -> str:
+        """Normalise a pruner shortname to a stripped uppercase registry key."""
         return str(shortname).strip().upper()
 
     def get_init_state(self, shortname: str) -> PrunerState:
+        """Create and return a fresh initial PrunerState for the given shortname using the manager's schedule parameters."""
         key = self._key(shortname)
 
         if key in (PrunerName.UP_INT, PrunerName.SP_INT):

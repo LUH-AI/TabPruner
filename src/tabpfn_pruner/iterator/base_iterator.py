@@ -20,6 +20,7 @@ class BaseIterator:
         pruner_state_manager: PrunerStateManager,
         pruner_factory_registry: PrunerFactoryRegistry,
     ) -> None:
+        """Initialise shared iterator state including the quality threshold, factory, state manager, and step counter."""
         self.qt_abs = float(qt_abs)
 
         self._factory = pruner_factory_registry
@@ -30,4 +31,5 @@ class BaseIterator:
         self.last_step: Optional["PrunerStep"] = None
 
     def next(self, ctx: BaseContext) -> Optional["BasePruner"]:
+        """Return the next pruner to run, or None when the iterator is exhausted."""
         raise NotImplementedError

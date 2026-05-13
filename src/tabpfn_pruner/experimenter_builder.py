@@ -20,6 +20,7 @@ class ExperimenterBuilder:
         base_app_cfg: AppConfig,
         parameters: Dict[str, Any],
     ) -> AppConfig:
+        """Merge PyExperimenter row parameters into a deep copy of the base AppConfig."""
         app_cfg = deepcopy(base_app_cfg)
 
         mode = app_cfg.start.mode
@@ -36,12 +37,13 @@ class ExperimenterBuilder:
         app_cfg: AppConfig,
         pyexperimenter_config_path: str,
     ) -> str:
+        """Return a path to a (possibly rewritten) PyExperimenter YAML config adjusted for the active run mode."""
         mode = app_cfg.start.mode
 
         if mode == RunMode.RUNNER:
             runner_path = app_cfg.start.runner_path
             if runner_path is None:
-                raise ValueError("mode='runner' benötigt runner_path in der config.yml.")
+                raise ValueError("mode='runner' requires runner_path in config.yml.")
 
             return self._inject_runner_parameters(
                 pyexperimenter_config_path=pyexperimenter_config_path,
@@ -67,6 +69,7 @@ class ExperimenterBuilder:
         app_cfg: AppConfig,
         parameters: Dict[str, Any],
     ) -> None:
+        """Overwrite AppConfig fields with any non-None values found in the parameters dict."""
         start = app_cfg.start
         run = app_cfg.run
 
@@ -147,6 +150,7 @@ class ExperimenterBuilder:
             run.storage_mode = self._parse_storage_mode(parameters["storage_mode"])
 
     def _apply_mode_special_case(self, app_cfg: AppConfig) -> None:
+        """Clear mode-irrelevant fields in the AppConfig based on the active run mode."""
         mode = app_cfg.start.mode
 
         if mode == RunMode.DATASET:
@@ -172,20 +176,21 @@ class ExperimenterBuilder:
         if mode == RunMode.RUNNER:
             return
 
-        raise ValueError(f"Unbekannter mode: {mode}")
+        raise ValueError(f"Unknown mode: {mode}")
 
     def _inject_tabarena_task_ids(
         self,
         app_cfg: AppConfig,
         pyexperimenter_config_path: str,
     ) -> str:
+        """Inject all task IDs of a TabArena suite into the YAML keyfields and write a temp file."""
         cfg = self._load_yaml(pyexperimenter_config_path)
 
         keyfields = cfg["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
 
         suite_id = app_cfg.start.tabarena_suite_id
         if suite_id is None:
-            raise ValueError("mode='tabarena' benötigt tabarena_suite_id.")
+            raise ValueError("mode='tabarena' requires tabarena_suite_id.")
 
         task_ids = OpenMLTaskBuilder().get_task_ids_from_suite(suite_id)
         keyfields["openml_task_id"]["values"] = [int(task_id) for task_id in task_ids]
@@ -199,15 +204,16 @@ class ExperimenterBuilder:
         pyexperimenter_config_path: str,
         runner_path: str,
     ) -> str:
+        """Load a runner JSON file and inject its parameters as keyfield values into a temp YAML config."""
         cfg = self._load_yaml(pyexperimenter_config_path)
 
         keyfields = cfg["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
 
         if not runner_path:
-            raise ValueError("mode='runner' mit py_experimenter benötigt runner_path.")
+            raise ValueError("mode='runner' with py_experimenter requires runner_path.")
 
         if not os.path.isfile(runner_path):
-            raise ValueError(f"Runner-Datei nicht gefunden: {runner_path}")
+            raise ValueError(f"Runner file not found: {runner_path}")
 
         with open(runner_path, "r", encoding="utf-8") as f:
             runner_data = json.load(f)
@@ -232,17 +238,20 @@ class ExperimenterBuilder:
 
     @staticmethod
     def _neutralize_task_bound_keyfields(keyfields: Dict[str, Any]) -> None:
+        """Set the values of task-derived keyfields to [None] so they are ignored by PyExperimenter."""
         for key in ["openml_dataset_id", "target_col", "metric_cl", "metric_reg"]:
             if key in keyfields:
                 keyfields[key]["values"] = [None]
 
     @staticmethod
     def _load_yaml(path: str) -> Dict[str, Any]:
+        """Read and parse a YAML file at path and return its contents as a dict."""
         with open(path, "r", encoding="utf-8") as f:
             return yaml.safe_load(f)
 
     @staticmethod
     def _write_temp_yaml(data: Dict[str, Any], prefix: str) -> str:
+        """Serialise data to a named temporary YAML file and return its path."""
         fd, path = tempfile.mkstemp(prefix=prefix, suffix=".yml")
         os.close(fd)
 
@@ -253,32 +262,36 @@ class ExperimenterBuilder:
 
     @staticmethod
     def _normalize_yaml_value_for_pyexperimenter(value: Any) -> Any:
+        """Convert a list to a comma-joined string so it can be stored as a single YAML scalar."""
         if isinstance(value, list):
             return ",".join(str(x) for x in value)
         return value
 
     @staticmethod
     def _parse_csv_or_list_upper(raw: Any) -> List[str]:
+        """Parse a comma-separated string or list into an upper-cased list of non-empty strings."""
         if isinstance(raw, list):
             return [str(x).strip().upper() for x in raw if str(x).strip()]
 
         if isinstance(raw, str):
             return [part.strip().upper() for part in raw.split(",") if part.strip()]
 
-        raise ValueError("Experimenter-Parameter erwartet Liste oder kommaseparierten String.")
+        raise ValueError("Experimenter parameter expected list or comma-separated string.")
 
     @staticmethod
     def _parse_storage_mode(raw: Any) -> List[str]:
+        """Parse a comma-separated string or list into a lower-cased list of storage mode names."""
         if isinstance(raw, list):
             return [str(x).strip().lower() for x in raw if str(x).strip()]
 
         if isinstance(raw, str):
             return [part.strip().lower() for part in raw.split(",") if part.strip()]
 
-        raise ValueError("Experimenter-Parameter 'storage_mode' erwartet Liste oder kommaseparierten String.")
+        raise ValueError("Experimenter parameter 'storage_mode' expected list or comma-separated string.")
 
     @staticmethod
     def _parse_bool(raw: Any) -> bool:
+        """Convert a raw value (bool, int, or truthy/falsy string) to a Python bool."""
         if isinstance(raw, bool):
             return raw
 
@@ -288,4 +301,4 @@ class ExperimenterBuilder:
         if value in {"0", "false", "no", "n"}:
             return False
 
-        raise ValueError(f"Ungültiger Bool-Wert: {raw!r}")
+        raise ValueError(f"Invalid bool value: {raw!r}")

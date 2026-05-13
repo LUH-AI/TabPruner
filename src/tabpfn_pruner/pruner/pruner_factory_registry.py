@@ -17,6 +17,7 @@ class PrunerFactoryRegistry:
     Factory to create new pruners
     """
     def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
+        """Register factory lambdas for all known pruner shortnames using the supplied context and quality threshold."""
         self.ctx = ctx
         self.qt_abs = float(qt_abs)
 
@@ -27,8 +28,9 @@ class PrunerFactoryRegistry:
         }
 
     def create(self, shortname: str) -> BasePruner:
+        """Instantiate and return a new pruner for the given shortname, raising KeyError if it is unknown."""
         key = str(shortname).strip().upper()
         if key not in self.factories:
-            raise KeyError(f"Unbekannter Pruner: {shortname}")
+            raise KeyError(f"Unknown pruner: {shortname}")
 
         return self.factories[key]()

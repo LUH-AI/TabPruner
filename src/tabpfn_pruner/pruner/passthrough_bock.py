@@ -8,11 +8,12 @@ import torch.nn as nn
 
 class BasePassthroughBlock(nn.Module, ABC):
     """
-    Gemeinsame Elternklasse für modellspezifische Passthrough-Blöcke.
-    Kopiert optionale Eigenschaften vom Originalblock, damit der Dummy
-    sich möglichst ähnlich zum ersetzten Block verhält.
+    Shared base class for model-specific passthrough blocks.
+    Copies optional attributes from the original block so the dummy
+    behaves as similarly as possible to the replaced block.
     """
     def __init__(self, template: Optional[nn.Module] = None) -> None:
+        """Initialise the passthrough block, optionally copying compatibility attributes from a template module."""
         super().__init__()
 
         self.save_peak_mem_factor = getattr(template, "save_peak_mem_factor", 1.0)
@@ -33,11 +34,12 @@ class BasePassthroughBlock(nn.Module, ABC):
 
 class PassthroughBlockTabPFN(BasePassthroughBlock):
     """
-    Passthrough für TabPFN-Blöcke.
-    Erwartet typischerweise den Haupttensor als erstes positionsbasiertes
-    Argument oder alternativ als x/src in kwargs.
+    Passthrough for TabPFN blocks.
+    Typically expects the main tensor as the first positional argument
+    or alternatively as x/src in kwargs.
     """
     def forward(self, *args: Any, **kwargs: Any) -> Any:
+        """Return the first positional argument or a recognised keyword tensor unchanged."""
         if len(args) > 0:
             return args[0]
 
@@ -46,15 +48,15 @@ class PassthroughBlockTabPFN(BasePassthroughBlock):
                 return kwargs[key]
 
         raise TypeError(
-            "PassthroughBlockTabPFN.forward() konnte keinen Eingabetensor finden."
+            "PassthroughBlockTabPFN.forward() could not find an input tensor."
         )
 
 
 class PassthroughBlockTabICL(BasePassthroughBlock):
     """
-    Passthrough für TabICL-Blöcke.
-    TabICL-Encoder ruft Blöcke typischerweise als block(q=..., train_size=..., rope=...) auf.
-    Wenn need_kv=True gesetzt ist, wird tuple-artiges Verhalten imitiert.
+    Passthrough for TabICL blocks.
+    TabICL encoder typically calls blocks as block(q=..., train_size=..., rope=...).
+    When need_kv=True is set, tuple-like behaviour is imitated.
     """
     def forward(
         self,
@@ -70,6 +72,7 @@ class PassthroughBlockTabICL(BasePassthroughBlock):
         *args: Any,
         **kwargs: Any,
     ) -> Any:
+        """Return the query tensor unchanged, or a (q, None, None) tuple when need_kv is True."""
         if q is None:
             if len(args) > 0:
                 q = args[0]
@@ -80,7 +83,7 @@ class PassthroughBlockTabICL(BasePassthroughBlock):
 
         if q is None:
             raise TypeError(
-                "PassthroughBlockTabICL.forward() konnte keinen Eingabetensor finden."
+                "PassthroughBlockTabICL.forward() could not find an input tensor."
             )
 
         if need_kv:

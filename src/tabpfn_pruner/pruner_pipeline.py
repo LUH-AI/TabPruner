@@ -19,6 +19,7 @@ class PrunerPipeline:
     """
 
     def __init__(self, iterator: BaseIterator, prepruner: Optional[BasePruner] = None) -> None:
+        """Initialise the pipeline with an iterator, an optional prepruner, and empty step/model state."""
         self.iterator: BaseIterator = iterator
 
         self.steps: List[BasePruner] = []
@@ -44,6 +45,7 @@ class PrunerPipeline:
             Callable[[PrunerPipeline, Optional[BasePruner], int, int], None]
         ] = None,
     ) -> None:
+        """Run the full pruning pipeline on the context, optionally invoking a callback after each step."""
         self._last_ctx = ctx
 
         ctx.reset_working_to_base()
@@ -144,6 +146,7 @@ class PrunerPipeline:
         )
 
     def get_runner_steps(self) -> List[PrunerStep]:
+        """Collect and return a PrunerStep record for every pruner that ran in the pipeline."""
         out: List[PrunerStep] = []
         for i, p in enumerate(self.steps, start=1):
             step: PrunerStep = p.get_pruner_step(step_index=i)
@@ -151,6 +154,7 @@ class PrunerPipeline:
         return out
 
     def clear_models(self) -> None:
+        """Release all stored model and pruning-state references in the pipeline and in each pruner step."""
         self.base_model = None
         self.base_pruning_state = None
 

@@ -19,6 +19,7 @@ class CLI:
         suppress_warnings: bool = True,
         disable_analytics: bool = True,
     ) -> None:
+        """Configure global CLI behaviour including verbosity, warning suppression, and analytics opt-out."""
         cls.verbose = verbose
         cls.suppress_warnings = suppress_warnings
 
@@ -36,6 +37,7 @@ class CLI:
 
     @classmethod
     def _patched_print(cls, *args, **kwargs) -> None:
+        """Forward print arguments to the original print only when verbose mode is enabled."""
         if not cls.verbose:
             return
         cls._original_print(*args, **kwargs)

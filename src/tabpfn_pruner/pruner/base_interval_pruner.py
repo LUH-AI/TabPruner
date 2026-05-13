@@ -21,6 +21,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         ctx: BaseContext,
         qt_abs: float,
     ) -> None:
+        """Initialize the interval pruner, delegating to BasePruner and setting the explorer and seed to None."""
         super().__init__(
             name=name,
             shortname=shortname,
@@ -49,6 +50,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         raise NotImplementedError
 
     def get_pruner_step(self, step_index: int) -> IntervalPrunerStep:
+        """Build and return an IntervalPrunerStep capturing all accepted intervals from the last explorer run."""
         accepted_intervals: List[Tuple[float, float]] = []
         if self.explorer is not None:
             accepted_intervals = [
@@ -65,6 +67,7 @@ class BaseIntervalPruner(BasePruner, ABC):
 
     @staticmethod
     def _parse_interval_strings(interval_strings: Sequence[str]) -> List[Tuple[float, float]]:
+        """Parse a sequence of '[start,end]' or 'start,end' strings into a list of valid (start, end) float tuples."""
         parsed: List[Tuple[float, float]] = []
         for s in interval_strings:
             s = s.strip()
@@ -89,6 +92,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         return parsed
 
     def run(self) -> "BaseIntervalPruner":
+        """Execute the interval search via an Explorer, update the pruner state, and store the final snapshot."""
         state: PrunerIntervalState = self.pruner_state
         self.run_seed = int(torch.seed())
 
@@ -138,6 +142,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         self,
         step: PrunerStep,
     ) -> "BaseIntervalPruner":
+        """Replay a previously recorded set of intervals from a runner step without re-running the search."""
         if not isinstance(step, IntervalPrunerStep):
             raise TypeError(f"{self.shortname}: falscher Step-Typ: {type(step).__name__}")
 
@@ -201,6 +206,7 @@ class BaseIntervalPruner(BasePruner, ABC):
         num_active: int,
         used_intervals: List[Tuple[float, float, int]],
     ) -> None:
+        """Construct a synthetic Explorer whose accepted_intervals mirror the replayed intervals for bookkeeping."""
         root = Explorer(
             pruner=self,
             start_pct=0.0,

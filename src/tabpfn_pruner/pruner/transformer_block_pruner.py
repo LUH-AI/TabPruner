@@ -29,6 +29,7 @@ class TransformerBlockCandidate:
 
 class TransformerBlockPruner(BasePruner):
     def __init__(self, *, ctx: BaseContext, qt_abs: float) -> None:
+        """Initialize the TransformerBlockPruner with the given context and quality threshold."""
         super().__init__(
             name="TransformerBlockPruner",
             shortname=PrunerName.TBP,
@@ -39,6 +40,7 @@ class TransformerBlockPruner(BasePruner):
 
     @staticmethod
     def _count_module_params(module: nn.Module) -> int:
+        """Return the total number of parameters in the given module."""
         total = 0
         for param in module.parameters():
             if param is not None:
@@ -47,11 +49,13 @@ class TransformerBlockPruner(BasePruner):
 
     @staticmethod
     def _count_module_serialized_bytes(module: nn.Module) -> int:
+        """Return the byte size of the module when serialized with torch.save."""
         buffer = io.BytesIO()
         torch.save(module, buffer)
         return len(buffer.getvalue())
 
     def _materialize_model_from_current_state(self) -> Any:
+        """Deep-copy the context model and apply the current pruning state to produce a fully pruned model."""
         model = copy.deepcopy(self.ctx.model)
         self.ctx.run_fast_pruning(
             pruning_state=self.ctx.current_pruning_state,
@@ -60,6 +64,7 @@ class TransformerBlockPruner(BasePruner):
         return model
 
     def get_pruner_step(self, step_index: int) -> TransformerBlockPrunerStep:
+        """Build and return a TransformerBlockPrunerStep listing all successfully removed block indices."""
         return TransformerBlockPrunerStep(
             step_index=step_index,
             shortname=self.shortname,
@@ -67,6 +72,7 @@ class TransformerBlockPruner(BasePruner):
         )
 
     def run(self) -> "TransformerBlockPruner":
+        """Iterate over transformer blocks and greedily remove each one if the quality threshold is still satisfied."""
         ref_block_view = self.ctx.get_transformer_blocks()
         blocks = ref_block_view.container
         path = ref_block_view.path
@@ -170,6 +176,7 @@ class TransformerBlockPruner(BasePruner):
         return self
 
     def run_from_runner(self, step: PrunerStep) -> "TransformerBlockPruner":
+        """Replay block removals from a stored TransformerBlockPrunerStep without re-evaluating quality."""
         if not isinstance(step, TransformerBlockPrunerStep):
             raise TypeError(f"{self.shortname}: falscher Step-Typ: {type(step).__name__}")
 
@@ -224,9 +231,11 @@ class TransformerBlockPruner(BasePruner):
         return self
 
     def get_step_increment(self) -> int:
+        """Return the number of blocks that were successfully removed in the last run."""
         return sum(1 for block in self.blocks if block.success)
 
     def clear_model(self):
+        """Release model and pruning state references on this pruner and on every block candidate."""
         super().clear_model()
 
         for candidate in self.blocks:

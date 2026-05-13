@@ -53,6 +53,7 @@ CSV_ENCODINGS = ["utf-8", "utf-8-sig", "cp1252", "latin1"]
 
 
 def load_torch_object(path: Path, map_location: str = "cpu") -> Any:
+    """Load a torch-serialized object from a plain .pt file or from a data.pt entry inside a .zip archive."""
     if not path.is_file():
         raise FileNotFoundError(f"File not found: {path}")
 
@@ -65,6 +66,7 @@ def load_torch_object(path: Path, map_location: str = "cpu") -> Any:
 
 
 def load_dataset(path_str: str) -> pd.DataFrame:
+    """Load a dataset from a .parquet or .csv file, trying multiple encodings for CSV."""
     path = Path(path_str)
     if not path.is_file():
         raise FileNotFoundError(f"Dataset not found: {path}")
@@ -92,6 +94,7 @@ def load_dataset(path_str: str) -> pd.DataFrame:
 
 
 def ensure_numeric_features(x: pd.DataFrame) -> pd.DataFrame:
+    """Convert any non-numeric columns to integer category codes and replace infinities and NaNs with zero."""
     x_out = x.copy()
 
     for col in x_out.columns:
@@ -105,6 +108,7 @@ def ensure_numeric_features(x: pd.DataFrame) -> pd.DataFrame:
 
 
 def prepare_target(y: pd.Series, task_type: str) -> pd.Series:
+    """Encode the target column as integer codes for classification or as numeric values for regression."""
     if task_type == "classification":
         if not pd.api.types.is_numeric_dtype(y):
             y = pd.Series(pd.Categorical(y).codes, index=y.index)
@@ -121,8 +125,9 @@ def split_dataset(
     target_col: str,
     task_type: str,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, pd.Series]:
+    """Split a dataframe into train, validation, and test feature/target arrays using stratified splitting for classification."""
     if target_col not in df.columns:
-        raise ValueError(f"Target-Spalte '{target_col}' nicht im Datensatz gefunden.")
+        raise ValueError(f"Target column '{target_col}' not found in dataset.")
 
     x = df.drop(columns=[target_col])
     y = df[target_col]
@@ -154,6 +159,7 @@ def split_dataset(
 
 
 def build_model(task_type: str, context_name: str, device: str) -> Any:
+    """Instantiate the appropriate TabPFN or TabPFN regressor model for the given context name, task type, and device."""
     name = str(context_name).strip()
 
     if name == "TabPFN2":
@@ -204,6 +210,7 @@ def load_model_for_testing(
     x_fit: pd.DataFrame,
     y_fit: pd.Series,
 ) -> Any:
+    """Load a full or sparse stored model from disk, fitting a fresh base model first for sparse storage."""
     storage_kind = str(model_storage_kind).strip().lower()
     path = Path(model_path)
 
@@ -247,6 +254,7 @@ def compute_metric(
     metric: str,
     task_type: str,
 ) -> float:
+    """Compute a scalar evaluation metric (accuracy, F1, AUC, log_loss, MSE, RMSE, or MAE) for the given predictions."""
     metric_l = metric.lower()
 
     if task_type == "classification":
@@ -297,6 +305,7 @@ def compute_metric(
 
 
 def main() -> None:
+    """Load a dataset, prepare splits, load the stored model, run inference, and print the evaluation score."""
     print("Loading dataset ...")
     df = load_dataset(DATASET_PATH)
 

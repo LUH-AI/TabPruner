@@ -18,6 +18,7 @@ from run_config import RunConfig
 
 class ConfigResolver:
     def resolve(self, app_cfg: AppConfig) -> RunConfig:
+        """Resolve an AppConfig into a fully populated and validated RunConfig."""
         mode = app_cfg.start.mode
 
         if mode == RunMode.RUNNER:
@@ -74,27 +75,30 @@ class ConfigResolver:
             cfg.validate()
             return cfg
 
-        raise ValueError(f"Unbekannter mode: {mode}")
+        raise ValueError(f"Unknown mode: {mode}")
 
     def _apply_restore_mode(self, cfg: RunConfig) -> None:
+        """Clear fields that are irrelevant in restore mode and validate required ones."""
         cfg.tabarena_suite_id = None
         cfg.openml_task_id = None
         cfg.runner = None
         cfg.pipeline_steps = None
 
         if cfg.openml_dataset_id is None:
-            raise ValueError("mode='restore' benötigt openml_dataset_id.")
+            raise ValueError("mode='restore' requires openml_dataset_id.")
 
         if cfg.context is None:
-            raise ValueError("mode='restore' benötigt context.")
+            raise ValueError("mode='restore' requires context.")
 
     def _apply_dataset_mode(self, cfg: RunConfig) -> None:
+        """Clear task- and suite-related fields when running in dataset mode."""
         cfg.tabarena_suite_id = None
         cfg.openml_task_id = None
 
     def _apply_task_mode(self, cfg: RunConfig) -> None:
+        """Resolve an OpenML task by its ID and populate the cfg with its metadata."""
         if cfg.openml_task_id is None:
-            raise ValueError("mode='task' benötigt openml_task_id.")
+            raise ValueError("mode='task' requires openml_task_id.")
 
         cfg.tabarena_suite_id = None
         self._clear_task_bound_fields(cfg)
@@ -103,10 +107,11 @@ class ConfigResolver:
         self._apply_task_to_cfg(cfg, task)
 
     def _apply_tabarena_mode(self, cfg: RunConfig) -> None:
+        """Validate tabarena requirements and populate cfg from the referenced OpenML task."""
         if cfg.tabarena_suite_id is None:
-            raise ValueError("mode='tabarena' benötigt tabarena_suite_id.")
+            raise ValueError("mode='tabarena' requires tabarena_suite_id.")
         if cfg.openml_task_id is None:
-            raise ValueError("mode='tabarena' benötigt openml_task_id.")
+            raise ValueError("mode='tabarena' requires openml_task_id.")
 
         self._clear_task_bound_fields(cfg)
 
@@ -115,6 +120,7 @@ class ConfigResolver:
 
     @staticmethod
     def _clear_task_bound_fields(cfg: RunConfig) -> None:
+        """Set all fields that are derived from an OpenML task to None."""
         cfg.openml_dataset_id = None
         cfg.target_col = None
         cfg.metric_cl = None
@@ -122,18 +128,20 @@ class ConfigResolver:
 
     @staticmethod
     def _apply_task_to_cfg(cfg: RunConfig, task: OpenMLTask) -> None:
+        """Copy dataset ID, target column, and metrics from an OpenMLTask into the config."""
         cfg.openml_dataset_id = task.openml_dataset_id
         cfg.target_col = task.target_col
         cfg.metric_cl = task.metric_cl
         cfg.metric_reg = task.metric_reg
 
     def resolve_runner_from_path(self, runner_path: Optional[str]) -> RunConfig:
+        """Load a runner JSON file from disk and construct a validated RunConfig from it."""
         if runner_path is None:
-            raise ValueError("mode='runner' benötigt runner_path.")
+            raise ValueError("mode='runner' requires runner_path.")
 
         abs_path = os.path.abspath(runner_path)
         if not os.path.isfile(abs_path):
-            raise ValueError(f"Runner-Datei nicht gefunden: {abs_path}")
+            raise ValueError(f"Runner file not found: {abs_path}")
 
         with open(abs_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -177,12 +185,14 @@ class ConfigResolver:
 
     @staticmethod
     def _parse_optional_int(raw: Any) -> Optional[int]:
+        """Return raw converted to int, or None if raw is None."""
         if raw is None:
             return None
         return int(raw)
 
     @staticmethod
     def _parse_optional_str(raw: Any) -> Optional[str]:
+        """Return raw stripped as a string, or None if raw is None or blank."""
         if raw is None:
             return None
         value = str(raw).strip()
@@ -190,6 +200,7 @@ class ConfigResolver:
 
     @staticmethod
     def _parse_optional_lower(raw: Any) -> Optional[str]:
+        """Return raw as a lower-cased stripped string, or None if raw is None or blank."""
         if raw is None:
             return None
         value = str(raw).strip().lower()
@@ -197,6 +208,7 @@ class ConfigResolver:
 
     @staticmethod
     def _parse_optional_upper(raw: Any) -> Optional[str]:
+        """Return raw as an upper-cased stripped string, or None if raw is None or blank."""
         if raw is None:
             return None
         value = str(raw).strip().upper()
@@ -204,6 +216,7 @@ class ConfigResolver:
 
     @staticmethod
     def _parse_csv_or_list_upper(raw: Any) -> List[str]:
+        """Parse a comma-separated string or list into an upper-cased list of non-empty strings."""
         if raw is None:
             return []
 
@@ -213,13 +226,14 @@ class ConfigResolver:
         if isinstance(raw, str):
             return [part.strip().upper() for part in raw.split(",") if part.strip()]
 
-        raise ValueError("Erwartet Liste oder kommaseparierten String.")
+        raise ValueError("Expected list or comma-separated string.")
 
     @staticmethod
     def _parse_runner_steps(data: Dict[str, Any]) -> List[PrunerStep]:
+        """Deserialise the pipeline_steps list from a runner JSON dict into PrunerStep objects."""
         raw = data.get("pipeline_steps")
         if raw is None:
-            raise ValueError("Runner-Datei enthält keine pipeline_steps.")
+            raise ValueError("Runner file contains no pipeline_steps.")
 
         steps: List[PrunerStep] = []
 
@@ -248,6 +262,6 @@ class ConfigResolver:
                 )
                 continue
 
-            raise ValueError(f"Unbekannter Runner-Step: {shortname}")
+            raise ValueError(f"Unknown runner step: {shortname}")
 
         return steps

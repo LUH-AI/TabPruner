@@ -21,6 +21,7 @@ class BasePruner(ABC):
         ctx: BaseContext,
         qt_abs: float,
     ) -> None:
+        """Initialize the pruner with its name, context, quality threshold, and empty last-result fields."""
         self.name = name
         self.shortname = shortname
 
@@ -39,6 +40,7 @@ class BasePruner(ABC):
         pruning_state: Optional[ActivePruningState] = None,
         snapshot: Optional[ModelSnapshot],
     ) -> None:
+        """Store the model, pruning state, and snapshot from the most recent pruner run and print the snapshot summary."""
         self.last_model = model
         self.last_pruning_state = pruning_state
         self.last_snapshot = snapshot
@@ -62,8 +64,10 @@ class BasePruner(ABC):
         raise NotImplementedError
     
     def get_step_increment(self) -> int:
+        """Return the number of pipeline steps this pruner contributes (default is 1)."""
         return 1
 
     def clear_model(self):
+        """Release references to the stored model and pruning state to free memory."""
         self.last_model = None
         self.last_pruning_state = None

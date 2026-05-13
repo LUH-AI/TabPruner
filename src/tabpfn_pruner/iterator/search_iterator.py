@@ -26,6 +26,7 @@ class SearchIterator(BaseIterator):
         candidates: List[str],
         max_iterations: Optional[int] = None,
     ) -> None:
+        """Initialise the search iterator with baseline predictions, candidate pruner shortnames, and an optional step limit."""
         super().__init__(
             qt_abs=qt_abs,
             pruner_state_manager=pruner_state_manager,
@@ -37,6 +38,7 @@ class SearchIterator(BaseIterator):
         self.max_iterations: Optional[int] = max_iterations
 
     def next(self, ctx: BaseContext) -> Optional[BasePruner]:
+        """Dispatch to the classification or regression search strategy based on the dataset type."""
         if self.done:
             return None
 
@@ -55,6 +57,7 @@ class SearchIterator(BaseIterator):
         raise ValueError(f"Unknown dataset type: {dataset_type}")
 
     def next_classification(self, ctx: BaseContext) -> Optional[BasePruner]:
+        """Select the candidate pruner with the lowest KL divergence from the baseline and commit it to the context."""
         ctx.reset_working_to_base()
         base_weights_active_abs = int(ctx.get_current_weights_active_abs(model=ctx.model))
 
@@ -65,6 +68,7 @@ class SearchIterator(BaseIterator):
         best_q: Optional[float] = None
 
         def set_best(pruner: BasePruner, kl: float, nz: int, q: float) -> None:
+            """Update the best-candidate tracking variables with the given pruner and its metrics."""
             nonlocal best_pruner, best_working_state, best_kl, best_nz, best_q
             best_pruner = pruner
             best_working_state = ctx.capture_working_state()
@@ -141,6 +145,7 @@ class SearchIterator(BaseIterator):
         return best_pruner
 
     def next_regression(self, ctx: BaseContext) -> Optional[BasePruner]:
+        """Select the candidate pruner with the best quality metric for regression and commit it to the context."""
         ctx.reset_working_to_base()
         base_weights_active_abs = int(ctx.get_current_weights_active_abs(model=ctx.model))
 
@@ -150,6 +155,7 @@ class SearchIterator(BaseIterator):
         best_q: Optional[float] = None
 
         def set_best(pruner: BasePruner, nz: int, q: float) -> None:
+            """Update the best-candidate tracking variables with the given pruner and its metrics."""
             nonlocal best_pruner, best_working_state, best_nz, best_q
             best_pruner = pruner
             best_working_state = ctx.capture_working_state()
@@ -221,6 +227,7 @@ class SearchIterator(BaseIterator):
         ctx: BaseContext,
         eps: float = 1e-12,
     ) -> float:
+        """Compute the mean per-sample KL divergence between the baseline outputs and the current working-state predictions."""
         kl_values: List[float] = []
 
         new_outputs = ctx.predict_all_inner_val_outputs(use_working_state=True)

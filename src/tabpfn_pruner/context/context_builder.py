@@ -26,6 +26,7 @@ from run_config import RunConfig
 class ContextBuilder:
     @staticmethod
     def build_context(cfg: RunConfig, task: Optional[OpenMLTask] = None) -> BaseContext:
+        """Load the dataset, build outer/inner fold splits, fit models, and return the appropriate context object."""
         t0 = time.perf_counter()
         metric: Optional[str] = None
 
@@ -81,7 +82,7 @@ class ContextBuilder:
             device=device,
         )
 
-        print(f"Gesamtzeit init: {time.perf_counter() - t0:.2f}s")
+        print(f"Total init time: {time.perf_counter() - t0:.2f}s")
 
         return ctx
     
@@ -92,6 +93,7 @@ class ContextBuilder:
         n_outer_folds: int,
         n_inner_folds: int,
     ) -> list[OuterFold]:
+        """Build outer folds with a single inner fold per outer fold using an 80/20 train/validation split."""
         X = dataset.X.reset_index(drop=True)
         y_series = dataset.y.reset_index(drop=True)
         y = y_series.to_numpy()
@@ -183,6 +185,7 @@ class ContextBuilder:
         n_outer_folds: int,
         n_inner_folds: int,
     ) -> List[OuterFold]:
+        """Build outer folds with multiple inner folds using nested stratified or regular K-Fold splitting."""
         X = dataset.X.reset_index(drop=True)
         y_series = dataset.y.reset_index(drop=True)
         y = y_series.to_numpy()
@@ -281,6 +284,7 @@ class ContextBuilder:
     
     @staticmethod
     def _resolve_device(prefer: Optional[str] = None) -> str:
+        """Return the preferred device string if valid, otherwise auto-detect CUDA or fall back to CPU."""
         if prefer in {"cpu", "cuda"}:
             return prefer
         return "cuda" if torch.cuda.is_available() else "cpu"
@@ -294,6 +298,7 @@ class ContextBuilder:
         target_used: str,
         device: str,
     ) -> BaseContext:
+        """Instantiate the correct model and context class for the given context name, dataset type, and outer folds."""
         name = str(context_name).strip()
 
         if name == ContextName.TABPFN2:
@@ -301,11 +306,11 @@ class ContextBuilder:
                 model = TabPFNClassifier.create_default_for_version(ModelVersion.V2)
             elif dataset.dataset_type == DatasetType.REGRESSION:
                 raise ValueError(
-                    "TabPFN V2 unterstützt keine Regression. "
-                    "Nutze ModelVersion.V2_5 oder V2_6."
+                    "TabPFN V2 does not support regression. "
+                    "Use ModelVersion.V2_5 or V2_6."
                 )
             else:
-                raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
+                raise ValueError(f"Unknown dataset_type: {dataset.dataset_type}")
             model.to(device)
             outer_fold_runtimes: List[OuterFoldRuntime] = []
             for outer_fold in outer_folds:
@@ -326,7 +331,7 @@ class ContextBuilder:
                 model = TabPFNRegressor.create_default_for_version(ModelVersion.V2_5)
                 model.ignore_pretraining_limits = True
             else:
-                raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
+                raise ValueError(f"Unknown dataset_type: {dataset.dataset_type}")
             model.to(device)
             outer_fold_runtimes: List[OuterFoldRuntime] = []
             for outer_fold in outer_folds:
@@ -347,7 +352,7 @@ class ContextBuilder:
                 model = TabPFNRegressor.create_default_for_version(ModelVersion.V2_6)
                 model.ignore_pretraining_limits = True
             else:
-                raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
+                raise ValueError(f"Unknown dataset_type: {dataset.dataset_type}")
             model.to(device)
             outer_fold_runtimes: List[OuterFoldRuntime] = []
             for outer_fold in outer_folds:
@@ -366,7 +371,7 @@ class ContextBuilder:
             elif dataset.dataset_type == DatasetType.REGRESSION:
                 model = TabICLRegressor()
             else:
-                raise ValueError(f"Unbekannter dataset_type: {dataset.dataset_type}")
+                raise ValueError(f"Unknown dataset_type: {dataset.dataset_type}")
             if hasattr(model, "to"):
                 model.to(device)
 
@@ -382,6 +387,6 @@ class ContextBuilder:
             )
 
         raise ValueError(
-            f"Unbekannter Context: {context_name!r}. "
-            f"Erlaubt sind aktuell: {sorted(ContextName.ALL)}"
+            f"Unknown context: {context_name!r}. "
+            f"Currently allowed values are: {sorted(ContextName.ALL)}"
         )

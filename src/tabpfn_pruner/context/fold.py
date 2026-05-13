@@ -20,6 +20,7 @@ class InnerFold:
     valid_fold: Fold
 
     def merged_context_folds(self) -> Fold:
+        """Concatenate all context folds into a single Fold by stacking their feature matrices and label arrays."""
         X = pd.concat([fold.X for fold in self.context_folds], ignore_index=True)
         y = np.concatenate([fold.y for fold in self.context_folds], axis=0)
         return Fold(X=X, y=y)
@@ -44,9 +45,11 @@ class OuterFoldRuntime:
     outer_model: Any
 
     def get_inner_model(self, inner_idx: int) -> Any:
+        """Return the fitted model for the inner fold at the given index."""
         return self.inner_runtimes[inner_idx].model
     
     def get_inner_models(self) -> List[Any]:
+        """Return a list of fitted models for all inner fold runtimes."""
         models: List[Any] = []
         for inner_fold_runtime in self.inner_runtimes:
             models.append(inner_fold_runtime.model)
@@ -60,6 +63,7 @@ class OuterFoldRuntimeBuilder:
         base_model: Any,
         outer_fold: OuterFold,
     ) -> OuterFoldRuntime:
+        """Fit deep-copied models for every inner context fold and for the outer training fold, returning the assembled runtime."""
         print(
             f"[BUILD][OUTER] train={len(outer_fold.train_fold.X)} | "
             f"test={len(outer_fold.test_fold.X)} | "

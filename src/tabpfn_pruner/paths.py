@@ -7,4 +7,5 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def project_path(*parts: str) -> Path:
+    """Join the given path parts onto the project root and return the resulting Path."""
     return PROJECT_ROOT.joinpath(*parts)

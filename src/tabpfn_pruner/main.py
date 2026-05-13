@@ -14,6 +14,7 @@ from run_executer import RunExecuter
 
 
 def main() -> None:
+    """Entry point that loads the app config and dispatches to the appropriate execution backend or run mode."""
     os.chdir(PROJECT_ROOT)
     print("Start")
 
@@ -26,7 +27,7 @@ def main() -> None:
     if app_cfg.start.mode == RunMode.RESTORE:
         restore_path = app_cfg.start.restore_path
         if restore_path is None:
-            raise ValueError("mode='restore' benötigt restore_path.")
+            raise ValueError("mode='restore' requires restore_path.")
 
         cfg = ConfigResolver().resolve(app_cfg)
         RestoreExecuter(cfg).restore(restore_path=restore_path)
@@ -36,7 +37,7 @@ def main() -> None:
         if app_cfg.start.mode == RunMode.TABARENA:
             suite_id = app_cfg.start.tabarena_suite_id
             if suite_id is None:
-                raise ValueError("mode='tabarena' benötigt tabarena_suite_id.")
+                raise ValueError("mode='tabarena' requires tabarena_suite_id.")
 
             task_ids = OpenMLTaskBuilder().get_task_ids_from_suite(suite_id)
 
@@ -64,7 +65,7 @@ def main() -> None:
         )
         return
 
-    raise ValueError(f"Unbekannter backend: {app_cfg.execution.backend!r}")
+    raise ValueError(f"Unknown backend: {app_cfg.execution.backend!r}")
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ class FixedStepsIterator(BaseIterator):
         cycle: bool = True,
         max_iterations: Optional[int] = None,
     ) -> None:
+        """Initialise the iterator with a pruner order, optional cycling, and an optional maximum step count."""
         super().__init__(
             qt_abs=qt_abs,
             pruner_state_manager=pruner_state_manager,
@@ -42,6 +43,7 @@ class FixedStepsIterator(BaseIterator):
         self._cycle_changed = False
 
     def _restart_or_finish_cycle(self) -> bool:
+        """Reset the order index for another cycle if cycling is enabled and progress was made, otherwise mark done."""
         if (not self.cycle) or (not self._cycle_changed):
             self.done = True
             return False
@@ -51,6 +53,7 @@ class FixedStepsIterator(BaseIterator):
         return True
 
     def next(self, ctx: BaseContext) -> Optional[BasePruner]:
+        """Run the next pruner in the fixed order, cycling through until no further pruning is possible."""
         if self.done or not self.order:
             self.done = True
             return None

@@ -54,6 +54,7 @@ class SeedRunResult:
 
 
 def suppress_tabpfn_cpu_warning() -> None:
+    """Suppress the TabPFN warning about running on CPU with more than 200 samples."""
     warnings.filterwarnings(
         "ignore",
         message="Running on CPU with more than 200 samples may be slow.",
@@ -61,6 +62,7 @@ def suppress_tabpfn_cpu_warning() -> None:
 
 
 def timed_call(fn):
+    """Call fn with no arguments, measure its wall-clock duration, and return (result, elapsed_seconds)."""
     t0 = time.perf_counter()
     result = fn()
     dt = time.perf_counter() - t0
@@ -75,6 +77,7 @@ def build_context_single_inner_fold(
     seed: int,
     device: Optional[str] = None,
 ) -> TabPFNContext_2_6:
+    """Build a TabPFNContext_2_6 with a single outer fold and one inner fold for the given dataset and seed."""
     dataset = Dataset.load_from_openml(
         dataset_id=dataset_id,
         target_override=target_name,
@@ -84,7 +87,7 @@ def build_context_single_inner_fold(
 
     if dataset.dataset_type != DatasetType.CLASSIFICATION:
         raise ValueError(
-            f"Dieses Testskript ist für TabPFN 2.6 Klassifikation gedacht. "
+            f"This test script is intended for TabPFN 2.6 classification. "
             f"ID={dataset_id}, dataset_type={dataset.dataset_type}"
         )
 
@@ -171,6 +174,7 @@ def build_context_single_inner_fold(
 
 
 def get_all_models(ctx: TabPFNContext_2_6) -> List[Any]:
+    """Return all inner models and the outer model from the active working fold runtime."""
     runtime = ctx.active_working_outer_fold_runtime
     models: List[Any] = [inner_runtime.model for inner_runtime in runtime.inner_runtimes]
     models.append(runtime.outer_model)
@@ -178,6 +182,7 @@ def get_all_models(ctx: TabPFNContext_2_6) -> List[Any]:
 
 
 def get_prunable_modules(model: Any) -> List[Tuple[str, nn.Linear]]:
+    """Return all named Linear modules in the model backbone that match the prunable MLP pattern."""
     modules: List[Tuple[str, nn.Linear]] = []
     backbone = model.model_
 
@@ -197,8 +202,9 @@ def create_fixed_masks(
     prune_fraction: float,
     seed: int,
 ) -> Dict[str, torch.Tensor]:
+    """Create random binary masks that zero out prune_fraction of currently active weights in each prunable module."""
     if prune_fraction < 0.0 or prune_fraction > 1.0:
-        raise ValueError("prune_fraction muss zwischen 0.0 und 1.0 liegen.")
+        raise ValueError("prune_fraction must be between 0.0 and 1.0.")
 
     generator = torch.Generator().manual_seed(seed)
     masks: Dict[str, torch.Tensor] = {}
@@ -222,6 +228,7 @@ def create_fixed_masks(
 
 
 def backup_prunable_weights(model: Any) -> Dict[str, Dict[str, torch.Tensor]]:
+    """Clone the current weight (and bias) tensors of every prunable module and return them keyed by module name."""
     backups: Dict[str, Dict[str, torch.Tensor]] = {}
 
     for name, module in get_prunable_modules(model):
@@ -239,6 +246,7 @@ def apply_masks_to_model(
     model: Any,
     masks: Dict[str, torch.Tensor],
 ) -> None:
+    """Multiply each prunable module's weight (and conditionally its bias) in-place by the corresponding mask."""
     for name, module in get_prunable_modules(model):
         if name not in masks:
             continue
@@ -263,6 +271,7 @@ def restore_prunable_weights(
     model: Any,
     backups: Dict[str, Dict[str, torch.Tensor]],
 ) -> None:
+    """Copy previously backed-up weight and bias tensors back into each prunable module."""
     module_map = dict(get_prunable_modules(model))
 
     for name, saved in backups.items():
@@ -278,6 +287,7 @@ def measure_deepcopy_vs_mask_ops(
     masks: Dict[str, torch.Tensor],
     repeats: int = 3,
 ) -> TimingResult:
+    """Benchmark deepcopy of the context state versus mask backup, apply, and restore operations over multiple repeats."""
     deepcopy_times: List[float] = []
     backup_times: List[float] = []
     apply_times: List[float] = []
@@ -315,6 +325,7 @@ def measure_deepcopy_vs_mask_ops(
 
 
 def evaluate_current_state(ctx: TabPFNContext_2_6) -> EvalResult:
+    """Compute validation and test quality metrics for the context in its current model state."""
     t0 = time.perf_counter()
     val_result = ctx.compute_quality(split="val")
     test_result = ctx.compute_quality(split="test")
@@ -334,6 +345,7 @@ def evaluate_without_baking(
     ctx: TabPFNContext_2_6,
     masks: Dict[str, torch.Tensor],
 ) -> EvalResult:
+    """Apply masks temporarily, evaluate the model quality, and then restore the original weights."""
     models = get_all_models(ctx)
     all_backups: List[Tuple[Any, Dict[str, Dict[str, torch.Tensor]]]] = []
 
@@ -355,6 +367,7 @@ def evaluate_with_baking(
     ctx: TabPFNContext_2_6,
     masks: Dict[str, torch.Tensor],
 ) -> EvalResult:
+    """Permanently apply masks to all models, capture the resulting pruning state, and evaluate quality."""
     for model in get_all_models(ctx):
         apply_masks_to_model(model, masks)
 
@@ -371,6 +384,7 @@ def run_single_seed(
     seed: int,
     device: Optional[str],
 ) -> SeedRunResult:
+    """Run baseline, no-bake, restored, and baked evaluations for a single seed and return aggregated results."""
     print("\n" + "=" * 100)
     print(f"SEED {seed}")
     print("=" * 100)
@@ -420,6 +434,7 @@ def run_single_seed(
 
 
 def print_eval(label: str, result: EvalResult) -> None:
+    """Print a formatted one-line summary of an EvalResult with its label."""
     print(
         f"{label:<12} | "
         f"val_q={result.val_quality:.6f} | "
@@ -432,6 +447,7 @@ def print_eval(label: str, result: EvalResult) -> None:
 
 
 def print_seed_result(result: SeedRunResult) -> None:
+    """Print all four evaluation variants and timing information for a single seed run."""
     print(f"\nSeed {result.seed}")
     print_eval("baseline", result.baseline)
     print_eval("no_bake", result.no_bake)
@@ -448,7 +464,9 @@ def print_seed_result(result: SeedRunResult) -> None:
 
 
 def summarize_results(results: List[SeedRunResult]) -> None:
+    """Print an aggregated summary of quality, timing, and restore-correctness statistics across all seed runs."""
     def mean_of(values: List[float]) -> float:
+        """Return the arithmetic mean of a list of floats."""
         return float(statistics.mean(values))
 
     no_bake_wall = [r.no_bake.wall_time_seconds for r in results]
@@ -501,6 +519,7 @@ def summarize_results(results: List[SeedRunResult]) -> None:
 
 
 def main() -> None:
+    """Run the mask-based pruning evaluation across multiple seeds and print per-seed and summary results."""
     suppress_tabpfn_cpu_warning()
 
     dataset_id = 15

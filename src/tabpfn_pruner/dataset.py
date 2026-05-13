@@ -22,10 +22,12 @@ class Dataset:
 
     @property
     def X(self) -> pd.DataFrame:
+        """Return the feature DataFrame with the target column removed."""
         return self.data_frame.drop(columns=[self.target_name])
 
     @property
     def y(self) -> pd.Series:
+        """Return the target column as a Series."""
         return self.data_frame[self.target_name]
 
     @classmethod
@@ -36,6 +38,7 @@ class Dataset:
         dataset_type: Optional[int] = None,
         cache_dir: Optional[Path] = None,
     ) -> "Dataset":
+        """Load or download an OpenML dataset, caching it as a parquet file, and return a Dataset instance."""
         base_dir = cls._resolve_cache_dir(cache_dir)
         ds_dir = base_dir / f"openml_{dataset_id}"
         parquet_path = ds_dir / "data.parquet"
@@ -50,12 +53,12 @@ class Dataset:
             target_name = target_override or meta.get("target_name")
             if target_name is None:
                 raise ValueError(
-                    "Kein target_name verfügbar. Setze target_override oder speichere target_name im Cache."
+                    "No target_name available. Set target_override or store target_name in the cache."
                 )
 
             if target_name not in df.columns:
                 raise ValueError(
-                    f"Target-Spalte {target_name!r} ist im Datensatz {dataset_id} nicht vorhanden."
+                    f"Target column {target_name!r} is not present in dataset {dataset_id}."
                 )
 
             resolved_dataset_type = dataset_type
@@ -74,7 +77,7 @@ class Dataset:
 
         target_name = target_override or meta.get("target_name") or ds.default_target_attribute
         if target_name is None:
-            raise ValueError(f"Für Datensatz {dataset_id} konnte kein Target bestimmt werden.")
+            raise ValueError(f"Could not determine target for dataset {dataset_id}.")
 
         dataset_name = str(meta.get("dataset_name") or ds.name)
 
@@ -100,6 +103,7 @@ class Dataset:
         dataset_id: int,
         cache_dir: Optional[Path] = None,
     ) -> Dict[str, Any]:
+        """Retrieve or fetch and cache the metadata dict (name, target, sample/feature counts) for an OpenML dataset."""
         base_dir = Dataset._resolve_cache_dir(cache_dir)
         ds_dir = base_dir / f"openml_{dataset_id}"
         meta_path = ds_dir / "meta.json"
@@ -126,12 +130,12 @@ class Dataset:
 
         if num_samples_raw is None:
             raise ValueError(
-                f"Für Datensatz {dataset_id} konnte NumberOfInstances nicht aus den OpenML-Metadaten bestimmt werden."
+                f"Could not determine NumberOfInstances from OpenML metadata for dataset {dataset_id}."
             )
 
         if num_features_raw is None:
             raise ValueError(
-                f"Für Datensatz {dataset_id} konnte NumberOfFeatures nicht aus den OpenML-Metadaten bestimmt werden."
+                f"Could not determine NumberOfFeatures from OpenML metadata for dataset {dataset_id}."
             )
 
         meta: Dict[str, Any] = {
@@ -149,12 +153,14 @@ class Dataset:
 
     @staticmethod
     def _resolve_cache_dir(cache_dir: Optional[Path]) -> Path:
+        """Return cache_dir if provided, otherwise fall back to the project-level openml/datasets path."""
         if cache_dir is not None:
             return Path(cache_dir)
         return project_path("openml", "datasets")
 
     @staticmethod
     def _infer_dataset_type(df: pd.DataFrame, target_name: str) -> int:
+        """Infer whether the dataset is classification or regression based on the target column's dtype and cardinality."""
         target = df[target_name]
 
         if not pd.api.types.is_numeric_dtype(target):
@@ -166,6 +172,7 @@ class Dataset:
         return DatasetType.REGRESSION
 
     def print(self) -> None:
+        """Print a summary of the dataset's id, name, and type to stdout."""
         print(
             "Dataset:\n"
             f"  openml_dataset_id: {self.dataset_id}\n"
