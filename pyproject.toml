@@ -5,11 +5,11 @@ description = "Pruning pipeline for TabPFN: unstructured, structured and transfo
 readme = "README.md"
 
 authors = [
-  { name = "Merlin Roechert", email = "merlinroechert@gmail.com" }
+  { name = "Anonymous", email = "anonymous@anonymous.com" }
 ]
 
 maintainers = [
-  { name = "Merlin Roechert", email = "merlinroechert@gmail.com" }
+  { name = "Anonymous", email = "anonymous@anonymous.com" }
 ]
 
 license = { text = "MIT" }
@@ -44,9 +44,9 @@ test = [
 ]
 
 [project.urls]
-homepage = "https://github.com/MerlinRoechert/tabpfn_pruner"
-bugs = "https://github.com/MerlinRoechert/tabpfn_pruner/issues"
-changelog = "https://github.com/MerlinRoechert/tabpfn_pruner/blob/master/changelog.md"
+homepage = "https://anonymous.url/tabpfn_pruner"
+bugs = "https://anonymous.url/tabpfn_pruner/issues"
+changelog = "https://anonymous.url/tabpfn_pruner/blob/master/changelog.md"
 
 [project.scripts]
 tabpfn_pruner = "tabpfn_pruner.cli:app"

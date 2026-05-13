@@ -8,7 +8,7 @@ You can contribute in many ways:
 
 ### Report Bugs
 
-Report bugs at https://github.com/MerlinRoechert/tabpfn_pruner/issues.
+Report bugs at https://anonymous.url/tabpfn_pruner/issues.
 
 If you are reporting a bug, please include:
 
@@ -30,7 +30,7 @@ TabPFN Pruner could always use more documentation, whether as part of the offici
 
 ### Submit Feedback
 
-The best way to send feedback is to file an issue at https://github.com/MerlinRoechert/tabpfn_pruner/issues.
+The best way to send feedback is to file an issue at https://anonymous.url/tabpfn_pruner/issues.
 
 If you are proposing a feature:
 

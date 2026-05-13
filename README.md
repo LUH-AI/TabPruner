@@ -109,10 +109,6 @@ sudo apt install -y make python3 python3-pip python3-venv
 
 Clone the Repository
 
-```bash
-git clone https://github.com/MerlinRoechert/tabpfn_pruner.git
-cd tabpfn_pruner
-
 Install Dependencies (CPU / GPU)
 
 The project provides separate installation targets for CPU and GPU setups.

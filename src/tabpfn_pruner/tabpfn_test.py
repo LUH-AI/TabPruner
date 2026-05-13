@@ -22,11 +22,11 @@ from tabpfn.constants import ModelVersion
 
 
 # ============================================================
-# FESTE PARAMETER
+# PARAMETERS
 # ============================================================
 
-MODEL_PATH = r"c:\Users\Merlin\Documents\Uni\Bacheloararbeit\dev\BSc_MerlinRoechert_TabPruner\artifacts\runs\run_2026-04-11-15-28-19-178773_46aae21c\checkpoints\fold_0\checkpoint018_fold_0_SP-INT_2026-04-11-15-28-19-178773\pruning_state_sparse_restored_model.pt"
-DATASET_PATH = r"C:\Users\Merlin\Documents\Uni\Bacheloararbeit\dev\BSc_MerlinRoechert_TabPruner\openml\datasets\openml_46913\data.parquet"
+MODEL_PATH = r"artifacts/runs/<run-id>/checkpoints/fold_0/<checkpoint>/pruning_state_sparse_restored_model.pt"
+DATASET_PATH = r"openml/datasets/openml_46913/data.parquet"
 
 TARGET_COL = "DonatedBloodInMarch2007"
 
@@ -44,8 +44,8 @@ TEST_SIZE = 0.2
 VAL_SIZE = 0.2
 
 F1_AVERAGE = "macro"              # "macro" | "micro" | "weighted"
-AUC_AVERAGE = "macro"             # für multiclass
-POS_LABEL = 1                     # für binäre F1/AUC-Fälle
+AUC_AVERAGE = "macro"             # for multiclass
+POS_LABEL = 1                     # for binary F1/AUC
 
 CSV_SEP = ","
 CSV_ENCODINGS = ["utf-8", "utf-8-sig", "cp1252", "latin1"]
@@ -54,7 +54,7 @@ CSV_ENCODINGS = ["utf-8", "utf-8-sig", "cp1252", "latin1"]
 
 def load_torch_object(path: Path, map_location: str = "cpu") -> Any:
     if not path.is_file():
-        raise FileNotFoundError(f"Datei nicht gefunden: {path}")
+        raise FileNotFoundError(f"File not found: {path}")
 
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path, "r") as zf:
@@ -67,28 +67,28 @@ def load_torch_object(path: Path, map_location: str = "cpu") -> Any:
 def load_dataset(path_str: str) -> pd.DataFrame:
     path = Path(path_str)
     if not path.is_file():
-        raise FileNotFoundError(f"Datensatz nicht gefunden: {path}")
+        raise FileNotFoundError(f"Dataset not found: {path}")
 
     suffix = path.suffix.lower()
 
     if suffix == ".parquet":
-        print("Lade Parquet-Datei ...")
+        print("Loading parquet file ...")
         return pd.read_parquet(path)
 
     if suffix == ".csv":
         last_error = None
         for encoding in CSV_ENCODINGS:
             try:
-                print(f"Lade CSV-Datei mit Encoding {encoding} ...")
+                print(f"Loading CSV file with encoding {encoding} ...")
                 return pd.read_csv(path, sep=CSV_SEP, encoding=encoding)
             except UnicodeDecodeError as exc:
                 last_error = exc
 
         raise ValueError(
-            f"CSV konnte mit keinem der getesteten Encodings gelesen werden: {CSV_ENCODINGS}"
+            f"CSV could not be read with any of the tested encodings: {CSV_ENCODINGS}"
         ) from last_error
 
-    raise ValueError(f"Nicht unterstütztes Dateiformat: {suffix}")
+    raise ValueError(f"Unsupported file format: {suffix}")
 
 
 def ensure_numeric_features(x: pd.DataFrame) -> pd.DataFrame:
@@ -113,7 +113,7 @@ def prepare_target(y: pd.Series, task_type: str) -> pd.Series:
     if task_type == "regression":
         return pd.to_numeric(y, errors="raise")
 
-    raise ValueError(f"Unbekannter TASK_TYPE: {task_type}")
+    raise ValueError(f"Unknown TASK_TYPE: {task_type}")
 
 
 def split_dataset(
@@ -161,10 +161,10 @@ def build_model(task_type: str, context_name: str, device: str) -> Any:
             model = TabPFNClassifier.create_default_for_version(ModelVersion.V2)
         elif task_type == "regression":
             raise ValueError(
-                "TabPFN V2 unterstützt keine Regression. Nutze TabPFN2_5 oder TabPFN2_6."
+                "TabPFN V2 does not support regression. Use TabPFN2_5 or TabPFN2_6."
             )
         else:
-            raise ValueError(f"Unbekannter TASK_TYPE: {task_type}")
+            raise ValueError(f"Unknown TASK_TYPE: {task_type}")
 
         model.to(device)
         return model
@@ -175,7 +175,7 @@ def build_model(task_type: str, context_name: str, device: str) -> Any:
         elif task_type == "regression":
             model = TabPFNRegressor.create_default_for_version(ModelVersion.V2_5)
         else:
-            raise ValueError(f"Unbekannter TASK_TYPE: {task_type}")
+            raise ValueError(f"Unknown TASK_TYPE: {task_type}")
 
         model.to(device)
         return model
@@ -186,12 +186,12 @@ def build_model(task_type: str, context_name: str, device: str) -> Any:
         elif task_type == "regression":
             model = TabPFNRegressor.create_default_for_version(ModelVersion.V2_6)
         else:
-            raise ValueError(f"Unbekannter TASK_TYPE: {task_type}")
+            raise ValueError(f"Unknown TASK_TYPE: {task_type}")
 
         model.to(device)
         return model
 
-    raise ValueError(f"Unbekannter MODEL_CONTEXT: {context_name}")
+    raise ValueError(f"Unknown MODEL_CONTEXT: {context_name}")
 
 
 def load_model_for_testing(
@@ -208,7 +208,7 @@ def load_model_for_testing(
     path = Path(model_path)
 
     if storage_kind == "full":
-        print("Lade vollständiges Modell ...")
+        print("Loading full model ...")
         model = load_torch_object(path, map_location=device)
 
         if hasattr(model, "to"):
@@ -217,7 +217,7 @@ def load_model_for_testing(
         return model
 
     if storage_kind == "sparse":
-        print("Sparse-Modell gewählt ...")
+        print("Sparse model selected ...")
 
         model = build_model(
             task_type=task_type,
@@ -225,18 +225,18 @@ def load_model_for_testing(
             device=device,
         )
 
-        print("Initialisiere Basis-Modell mit fit() ...")
+        print("Initializing base model with fit() ...")
         model.fit(x_fit, y_fit)
 
         raise NotImplementedError(
-            "Sparse-Modelle werden hier noch nicht unterstützt. "
-            "Hier muss deine fast_pruning-Funktion aus dem tab_pfn pruner "
-            "mit dem gespeicherten pruning_state eingebaut werden."
+            "Sparse models are not yet supported here. "
+            "The fast_pruning function from the tabpfn_pruner with the stored "
+            "pruning_state needs to be integrated."
         )
 
     raise ValueError(
-        f"Unbekannter MODEL_STORAGE_KIND: {model_storage_kind}. "
-        f"Erlaubt sind 'full' oder 'sparse'."
+        f"Unknown MODEL_STORAGE_KIND: {model_storage_kind}. "
+        f"Allowed values are 'full' or 'sparse'."
     )
 
 
@@ -261,12 +261,12 @@ def compute_metric(
 
         if metric_l == "auc":
             if y_proba is None:
-                raise ValueError("AUC benötigt predict_proba().")
+                raise ValueError("AUC requires predict_proba().")
 
             unique_classes = np.unique(y_true)
             if len(unique_classes) == 2:
                 if y_proba.ndim != 2 or y_proba.shape[1] < 2:
-                    raise ValueError("Für binäre AUC werden Klassenwahrscheinlichkeiten benötigt.")
+                    raise ValueError("Binary AUC requires class probabilities.")
                 return float(roc_auc_score(y_true, y_proba[:, 1]))
 
             return float(
@@ -280,7 +280,7 @@ def compute_metric(
 
         if metric_l == "log_loss":
             if y_proba is None:
-                raise ValueError("Log Loss benötigt predict_proba().")
+                raise ValueError("Log loss requires predict_proba().")
             return float(log_loss(y_true, y_proba))
 
     if task_type == "regression":
@@ -293,14 +293,14 @@ def compute_metric(
         if metric_l == "mae":
             return float(mean_absolute_error(y_true, y_pred))
 
-    raise ValueError(f"Ungültige Kombination aus TASK_TYPE='{task_type}' und METRIC='{metric}'")
+    raise ValueError(f"Invalid combination of TASK_TYPE='{task_type}' and METRIC='{metric}'")
 
 
 def main() -> None:
-    print("Lade Datensatz ...")
+    print("Loading dataset ...")
     df = load_dataset(DATASET_PATH)
 
-    print("Erzeuge Splits ...")
+    print("Creating splits ...")
     x_train, x_val, x_test, y_train, y_val, y_test = split_dataset(
         df=df,
         target_col=TARGET_COL,
@@ -322,9 +322,9 @@ def main() -> None:
         x_eval = x_test
         y_eval = y_test
     else:
-        raise ValueError("SPLIT_TO_EVAL muss 'val' oder 'test' sein.")
+        raise ValueError("SPLIT_TO_EVAL must be 'val' or 'test'.")
 
-    print("Lade Testmodell ...")
+    print("Loading model for testing ...")
     model = load_model_for_testing(
         model_path=MODEL_PATH,
         model_storage_kind=MODEL_STORAGE_KIND,
@@ -335,7 +335,7 @@ def main() -> None:
         y_fit=y_fit,
     )
 
-    print(f"Evaluiere auf Split '{SPLIT_TO_EVAL}' ...")
+    print(f"Evaluating on split '{SPLIT_TO_EVAL}' ...")
     y_pred = model.predict(x_eval)
 
     y_proba = None
@@ -352,11 +352,11 @@ def main() -> None:
 
     print()
     print("=" * 80)
-    print("ERGEBNIS")
+    print("RESULT")
     print("=" * 80)
     print(f"Model:      {MODEL_PATH}")
     print(f"Storage:    {MODEL_STORAGE_KIND}")
-    print(f"Datensatz:  {DATASET_PATH}")
+    print(f"Dataset:    {DATASET_PATH}")
     print(f"Target:     {TARGET_COL}")
     print(f"Task:       {TASK_TYPE}")
     print(f"Context:    {MODEL_CONTEXT}")
