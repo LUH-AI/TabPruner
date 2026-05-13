@@ -60,11 +60,16 @@ class ExperimenterRunner:
     def _should_skip_run(self) -> Tuple[bool, Optional[str]]:
         if self.cfg is None:
             raise ValueError("cfg ist nicht gesetzt.")
+        
+        task: Optional[OpenMLTask] = None
 
-        openml_task_builder: OpenMLTaskBuilder = OpenMLTaskBuilder()
-        task: OpenMLTask = openml_task_builder.build_task(openml_task_id=self.cfg.openml_task_id)
+        if self.cfg.openml_task_id is not None:
+            task = OpenMLTaskBuilder().build_task(self.cfg.openml_task_id)
 
         if self.cfg.mode == RunMode.TABARENA:
+            if task is None:
+                raise ValueError("mode='tabarena' requires openml_task_id.")
+        
             if self.cfg.context in {ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6}:
                 if self.cfg.openml_task_id == 363691:
                     print(

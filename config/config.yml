@@ -30,9 +30,10 @@
 # - restore:
 #   restore_path must be set.
 #   restore uses the configuration in the condig file to restore a model in sparemode
-#   this mode is faster 
+#   this mode is faster then runner_json because we just apply the mask on a new model
 #   ensure that the parameters in the config file are setted correctly, otherwise restore mode
 #   would use different fold for example resulting in different outcomes
+#   uses the parameters from the config.yml
 #   parameters to set: seed, inner_fold, outer_fold, runner_outer_fold, context
 #   metric_cl or metric_reg for a propper evaluation
 #
@@ -42,12 +43,12 @@
 # - After that, the mode-specific overrides from above are applied.
 
 execution:
-  backend: py_experimenter  # local | py_experimenter
+  backend: py_experimenter  # local | py_experimenter ; local uses the parameter from config.yml and does not store any data in a database ; py_experimenter might override some configs and uses primarly the tabpfn_pruning.yml
 
 start:
   mode: tabarena  # dataset | task | tabarena | runner | restore
   tabarena_suite_id: 457  # Required for mode=tabarena; TabArena Suite v1: 457
-  openml_task_id: 363629  # Required for mode=task or mode=tabarena with backend local
+  openml_task_id: 363621  # Required for mode=task or mode=tabarena with backend local
   openml_dataset_id: 46913  # Required for mode=dataset with backend local
   runner_path: ''  # Required for mode=runner
   restore_path: ''  # Required for mode=restore
@@ -63,7 +64,7 @@ run:
   pruners: [UP-INT, SP-INT]  # UP-INT | SP-INT
   pipeline_order: null  # null or list from [TBP, UP-INT, SP-INT]
   prepruner: null  # null | TBP | UP-INT | SP-INT
-  iterations: 20 #the maximum amount of iterations
+  iterations: 20 # the maximum amount of iterations
 
   metric_cl: area_under_roc_curve  # predictive_accuracy | f_measure | area_under_roc_curve | log_loss
   metric_reg: root_mean_squared_error  # mean_squared_error | root_mean_squared_error | mean_absolute_error
@@ -78,4 +79,4 @@ run:
 
   debug_print: true
   context: TabICLv2  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
-  storage_mode: null  # normal | zipped; [normal, zipped] | null
+  storage_mode: null  # normal | zipped; [normal, zipped] | null ; determines whether files are stored. When set to null, no files will be stored
