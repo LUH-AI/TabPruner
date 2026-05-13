@@ -16,24 +16,7 @@ from paths import project_path
 class OpenMLTaskBuilder:
     def get_task_ids_from_suite(self, suite_id: int) -> List[int]:
         suite = self._load_suite(int(suite_id))
-        return [363613,
-            363616,
-            363618,
-            363620,
-            363627,
-            363628,
-            363630,
-            363631,
-            363672,
-            363673,
-            363677,
-            363683,
-            363689,
-            363693,
-            363697,
-            363699,
-            363705
-            ] #[363621, 363629] Reg: 363625
+        #return [363621] #[363621, 363629] Reg: 363625
         return [int(task_id) for task_id in suite.tasks]
 
     def build_task(self, openml_task_id: int) -> OpenMLTask:

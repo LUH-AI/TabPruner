@@ -134,6 +134,9 @@ class ExperimenterBuilder:
         if "explorer_max_depth" in parameters and parameters["explorer_max_depth"] is not None:
             run.explorer_max_depth = int(parameters["explorer_max_depth"])
 
+        if "max_intervals_limit" in parameters and parameters["max_intervals_limit"] is not None:
+            run.max_intervals_limit = int(parameters["max_intervals_limit"])
+
         if "debug_print" in parameters and parameters["debug_print"] is not None:
             run.debug_print = self._parse_bool(parameters["debug_print"])
 

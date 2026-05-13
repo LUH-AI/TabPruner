@@ -16,6 +16,7 @@ class PrunerStateManager:
         *,
         min_intervals: int = 3,
         max_depth: int = 2,
+        max_intervals_limit: int = 100,
         width_schedule: Optional[List[int]] = None,
         attempts_per_width_by_shortname: Optional[dict[str, int]] = None,
     ) -> None:
@@ -24,6 +25,7 @@ class PrunerStateManager:
         self.min_intervals = min_intervals
         self.max_depth = max_depth
 
+        self.max_intervals_limit = max_intervals_limit
         self.width_schedule = width_schedule
         self.attempts_per_width_by_shortname = {
             str(k).strip().upper(): int(v) for k, v in (attempts_per_width_by_shortname or {}).items()
@@ -42,6 +44,7 @@ class PrunerStateManager:
                 min_intervals=self.min_intervals,
                 max_depth=self.max_depth,
                 width_schedule=list(self.width_schedule),
+                max_intervals_limit=int(self.max_intervals_limit),
                 attempts_per_width=int(self.attempts_per_width_by_shortname.get(key, 5)),
             )
 

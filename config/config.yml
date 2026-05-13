@@ -35,7 +35,7 @@ execution:
   backend: py_experimenter  # local | py_experimenter
 
 start:
-  mode: tabarena  # dataset | task | tabarena | runner | restore
+  mode: restore  # dataset | task | tabarena | runner | restore
   tabarena_suite_id: 457  # Required for mode=tabarena; TabArena Suite v1: 457
   openml_task_id: 363629  # Required for mode=task or mode=tabarena with backend local
   openml_dataset_id: 46913  # Required for mode=dataset with backend local
@@ -46,8 +46,8 @@ run:
   qt_pct: 5.0
   seed: 0
   outer_fold: 3
-  inner_fold: 8
-  runner_outer_fold: -1
+  inner_fold: 1
+  runner_outer_fold: 0
 
   iterator: search  # search | fixed | runner
   pruners: [UP-INT, SP-INT]  # UP-INT | SP-INT
@@ -55,7 +55,7 @@ run:
   prepruner: null  # null | TBP | UP-INT | SP-INT
   iterations: 20
 
-  metric_cl: predictive_accuracy  # predictive_accuracy | f_measure | area_under_roc_curve | log_loss
+  metric_cl: area_under_roc_curve  # predictive_accuracy | f_measure | area_under_roc_curve | log_loss
   metric_reg: root_mean_squared_error  # mean_squared_error | root_mean_squared_error | mean_absolute_error
   qt_avg: macro  # micro | macro
   target_col: null  # Only directly relevant for mode=dataset; overridden in task/tabarena mode; If none, default of target column of the dataset is used
@@ -64,7 +64,8 @@ run:
   sp_attempts_per_width: 5
   explorer_min_intervals: 3
   explorer_max_depth: 2
+  max_intervals_limit: 100
 
   debug_print: true
-  context: TabPFN2_6  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
+  context: TabICLv2  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
   storage_mode: null  # normal | zipped; [normal, zipped] | null

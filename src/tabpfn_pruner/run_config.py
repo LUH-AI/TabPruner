@@ -43,6 +43,7 @@ class RunConfig:
     iterations: Optional[int] = None
     explorer_min_intervals: int = 3
     explorer_max_depth: int = 2
+    max_intervals_limit: int = 100
     pipeline_order: Optional[List[str]] = None
     pipeline_steps: Optional[List[PrunerStep]] = None
     runner: Optional[str] = None
@@ -165,6 +166,7 @@ class RunConfig:
             "prepruner": self.prepruner,
             "explorer_min_intervals": self.explorer_min_intervals,
             "explorer_max_depth": self.explorer_max_depth,
+            "max_intervals_limit": self.max_intervals_limit,
             "up_attempts_per_width": self.up_attempts_per_width,
             "sp_attempts_per_width": self.sp_attempts_per_width,
             "debug_print": self.debug_print,

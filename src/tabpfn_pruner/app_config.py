@@ -56,6 +56,7 @@ class RunDefaults:
     sp_attempts_per_width: int = 5
     explorer_min_intervals: int = 3
     explorer_max_depth: int = 2
+    max_intervals_limit: int = 100
 
     debug_print: bool = True
     context: str = ContextName.TABPFN2
@@ -111,6 +112,7 @@ class AppConfigLoader:
             sp_attempts_per_width=int(run_raw.get("sp_attempts_per_width", 5)),
             explorer_min_intervals=int(run_raw.get("explorer_min_intervals", 3)),
             explorer_max_depth=int(run_raw.get("explorer_max_depth", 2)),
+            max_intervals_limit=int(run_raw.get("max_intervals_limit", 100)),
             debug_print=cls._parse_bool(run_raw.get("debug_print", True)),
             context=cls._parse_context(run_raw.get("context", ContextName.TABPFN2)),
             storage_mode=cls._parse_storage_mode(run_raw.get("storage_mode", [])),
