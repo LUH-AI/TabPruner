@@ -115,12 +115,21 @@ pip install -e ".[experiments]"
 
 ---
 
-# Configuration
+# Project Structure
 
-The project is configured through:
+Important project files and directories:
+
+- `config/`
+  - contains the YAML configuration files used to define experiments and execution settings
 
 - `config.yml`
+  - main application configuration loaded by `main.py`
+
 - `config/tabpfn_pruning.yml`
+  - PyExperimenter configuration for experiment grids, database fields, and logging
+
+- `analysis/`
+  - contains Jupyter notebooks for result analysis and visualization
 
 ## `config.yml`
 
