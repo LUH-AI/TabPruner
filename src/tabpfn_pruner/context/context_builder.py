@@ -4,7 +4,6 @@ import time
 from typing import List, Optional
 
 import numpy as np
-import pandas as pd
 import torch
 from sklearn.model_selection import KFold, StratifiedKFold, train_test_split
 from tabicl import TabICLClassifier, TabICLRegressor
@@ -18,6 +17,7 @@ from context.tabiclv2_context import TabICLv2_Context
 from context.tabpfn_context_2 import TabPFNContext_2
 from context.tabpfn_context_2_5 import TabPFNContext_2_5
 from context.tabpfn_context_2_6 import TabPFNContext_2_6
+from context.tabpfn_context_3 import TabPFNContext_3
 from dataset import Dataset
 from openml_task import OpenMLTask
 from run_config import RunConfig
@@ -358,6 +358,27 @@ class ContextBuilder:
             for outer_fold in outer_folds:
                 outer_fold_runtimes.append(OuterFoldRuntimeBuilder.build(base_model=model, outer_fold=outer_fold))
             return TabPFNContext_2_6(
+                outer_fold_runtimes=outer_fold_runtimes,
+                dataset=dataset,
+                metric=metric,
+                target_used=target_used,
+                device=device,
+            )
+
+        if name == ContextName.TABPFN3:
+            if dataset.dataset_type == DatasetType.CLASSIFICATION:
+                model = TabPFNClassifier.create_default_for_version(ModelVersion.V3)
+                model.ignore_pretraining_limits = True
+            elif dataset.dataset_type == DatasetType.REGRESSION:
+                model = TabPFNRegressor.create_default_for_version(ModelVersion.V3)
+                model.ignore_pretraining_limits = True
+            else:
+                raise ValueError(f"Unknown dataset_type: {dataset.dataset_type}")
+            model.to(device)
+            outer_fold_runtimes: List[OuterFoldRuntime] = []
+            for outer_fold in outer_folds:
+                outer_fold_runtimes.append(OuterFoldRuntimeBuilder.build(base_model=model, outer_fold=outer_fold))
+            return TabPFNContext_3(
                 outer_fold_runtimes=outer_fold_runtimes,
                 dataset=dataset,
                 metric=metric,

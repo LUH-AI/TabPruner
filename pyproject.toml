@@ -27,9 +27,9 @@ requires-python = ">=3.11,<3.12"
 
 dependencies = [
   "numpy==2.4.4",
-  "pandas==3.0.1",
+  "pandas==2.3.3",
   "pyyaml==6.0.3",
-  "scikit-learn==1.8.0",
+  "scikit-learn==1.6.1",
   "scipy==1.17.1",
   "torch==2.11.0",
 ]
@@ -40,7 +40,8 @@ experiments = [
   "py-experimenter==1.4.2",
   "pymysql==1.1.2",
   "tabicl==2.0.3",
-  "tabpfn==7.0.1",
+  "tabpfn==8.0.3",
+  "tabpfn-client==0.3.0",
 ]
 
 test = [

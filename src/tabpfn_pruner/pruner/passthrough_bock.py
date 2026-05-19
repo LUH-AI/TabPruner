@@ -52,6 +52,26 @@ class PassthroughBlockTabPFN(BasePassthroughBlock):
         )
 
 
+class PassthroughBlockTabPFN3(BasePassthroughBlock):
+    """
+    Passthrough for TabPFN3 ICL blocks.
+    TabPFN3 ICL blocks return (x, kv_entry), so the replacement must preserve
+    that tuple contract.
+    """
+    def forward(self, *args: Any, **kwargs: Any) -> Any:
+        """Return the input tensor unchanged plus an empty KV-cache entry."""
+        if len(args) > 0:
+            return args[0], None
+
+        for key in ("x", "src", "hidden_states"):
+            if key in kwargs:
+                return kwargs[key], None
+
+        raise TypeError(
+            "PassthroughBlockTabPFN3.forward() could not find an input tensor."
+        )
+
+
 class PassthroughBlockTabICL(BasePassthroughBlock):
     """
     Passthrough for TabICL blocks.

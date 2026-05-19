@@ -266,6 +266,7 @@ Supported contexts:
 - `TabPFN2`
 - `TabPFN2_5`
 - `TabPFN2_6`
+- `TabPFN3`
 - `TabICLv2`
 
 ---

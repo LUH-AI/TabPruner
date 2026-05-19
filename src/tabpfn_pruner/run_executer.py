@@ -7,7 +7,6 @@ from cli import CLI
 from constants import ClassificationMetric, RegressionMetric, RunMode, SplitName
 from context.base_context import BaseContext, QualityResult
 from context.context_builder import ContextBuilder
-from context.tabiclv2_context import TabICLv2_Context
 from openml_task import OpenMLTask
 from openml_task_builder import OpenMLTaskBuilder
 from pipeline_builder import PipelineBuilder

@@ -78,5 +78,5 @@ run:
   max_intervals_limit: 100 # the maximum amount of intervals. When this value is reached, the algorithm stops 
 
   debug_print: true
-  context: TabICLv2  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabICLv2
+  context: TabICLv2  # TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabPFN3 | TabICLv2
   storage_mode: null  # normal | zipped; [normal, zipped] | null ; determines whether files are stored. When set to null, no files will be stored

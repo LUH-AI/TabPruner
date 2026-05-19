@@ -2,34 +2,34 @@ PY_EXPERIMENTER:
   n_jobs: 1
 
   Database:
-    provider: sqlite
-    database: artifacts/db/tabpfn_pruning
+    provider: mysql
+    database: tabpfn_pruning_tabpfn3
 
     table:
       name: tabpfn_pruning
 
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
-        seed: { type: INT, values: [0,1,2] }
+        seed: { type: INT, values: [0] }
         outer_fold: {type: INT, values: [3] }
-        inner_fold: {type: INT, values: [8] }
-        runner_outer_fold: { type: INT, values: [0,1,2] }
+        inner_fold: {type: INT, values: [1] }
+        runner_outer_fold: { type: INT, values: [0] }
 
-        context: { type: VARCHAR(20), values: ["TabPFN2_5", "TabPFN2_6", "TabICLv2"]}
+        context: { type: VARCHAR(20), values: ["TabPFN3"]}
         openml_task_id: {type: INT, values: [363629] }
         openml_dataset_id: { type: INT, values: [15] }
         target_col: { type: VARCHAR(200), values: [null] }
 
         metric_cl: { type: VARCHAR(50), values: ["f_measure"] }
         metric_reg: { type: VARCHAR(50), values: ["root_mean_squared_error"] }
-        qt_pct: { type: DOUBLE, values: [1, 5] }
+        qt_pct: { type: DOUBLE, values: [5] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
 
-        prepruner: { type: VARCHAR(20), values: ["TBP", ""] }
+        prepruner: { type: VARCHAR(20), values: ["TBP"] }
         pipeline_order: { type: VARCHAR(50), values: ["sp-int,up-int"] }
-        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_", "up-int,sp-int"] }
-        iterator: { type: VARCHAR(20), values: ["fixed", "search"] }
-        iterations: { type: INT, values: [50] }
+        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_"] }
+        iterator: { type: VARCHAR(20), values: ["fixed"] }
+        iterations: { type: INT, values: [5] }
         
         explorer_min_intervals: { type: INT, values: [1] }
         explorer_max_depth: { type: INT, values: [2] }

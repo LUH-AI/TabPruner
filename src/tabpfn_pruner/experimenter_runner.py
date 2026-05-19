@@ -70,7 +70,12 @@ class ExperimenterRunner:
             if task is None:
                 raise ValueError("mode='tabarena' requires openml_task_id.")
         
-            if self.cfg.context in {ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6}:
+            if self.cfg.context in {
+                ContextName.TABPFN2,
+                ContextName.TABPFN2_5,
+                ContextName.TABPFN2_6,
+                ContextName.TABPFN3,
+            }:
                 if self.cfg.openml_task_id == 363691:
                     print(
                         f"[SKIP] model={self.cfg.context} | "
@@ -143,6 +148,35 @@ class ExperimenterRunner:
                             f"features={num_features}"
                         )
                         return True, "features exceed 2000 limit"
+
+                elif self.cfg.context == ContextName.TABPFN3:
+                    if num_samples > 1_000_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"samples={num_samples}"
+                        )
+                        return True, "samples exceed 1M limit"
+
+                    if num_features > 20_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"features={num_features}"
+                        )
+                        return True, "features exceed 20000 limit"
+
+                    if num_features > 2_000 and num_samples > 1_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"samples={num_samples} | features={num_features}"
+                        )
+                        return True, "samples exceed 1k limit for >2k features"
+
+                    if num_features > 200 and num_samples > 100_000:
+                        print(
+                            f"[SKIP] model={self.cfg.context} | "
+                            f"samples={num_samples} | features={num_features}"
+                        )
+                        return True, "samples exceed 100k limit for >200 features"
 
         if self.cfg.iterator == IteratorType.FIXED:
             if self.cfg.pruners != [FIXED_MARKER]:

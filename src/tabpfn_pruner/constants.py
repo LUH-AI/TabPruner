@@ -71,12 +71,14 @@ class ContextName:
     TABPFN2: str = "TabPFN2"
     TABPFN2_5: str = "TabPFN2_5"
     TABPFN2_6: str = "TabPFN2_6"
+    TABPFN3: str = "TabPFN3"
     TABICLV2: str = "TabICLv2"
 
     ALL: Set[str] = {
         TABPFN2,
         TABPFN2_5,
         TABPFN2_6,
+        TABPFN3,
         TABICLV2,
     }
 
