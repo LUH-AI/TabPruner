@@ -139,9 +139,6 @@ class TabICLv2_Context(BaseContext):
                 continue
             modules.append((name, module))
 
-        if not modules:
-            raise RuntimeError("No prunable MLP linear modules found in TabICLv2 backbone.")
-
         return modules
 
     def iter_prunable_linear_modules(self, model: Optional[Any] = None) -> List[nn.Linear]:
