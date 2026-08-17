@@ -32,6 +32,7 @@ class PipelineBuilder:
         state_manager = PrunerStateManager(
             min_intervals=cfg.explorer_min_intervals,
             max_depth=cfg.explorer_max_depth,
+            max_intervals_limit=cfg.max_intervals_limit,
             width_schedule=width_schedule,
             attempts_per_width_by_shortname=attempts_per_width_by_shortname,
         )

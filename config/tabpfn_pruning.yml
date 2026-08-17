@@ -33,7 +33,6 @@ PY_EXPERIMENTER:
         
         explorer_min_intervals: { type: INT, values: [1] }
         explorer_max_depth: { type: INT, values: [2] }
-        max_intervals_limit: { type: INT, values: [100] }
 
         up_attempts_per_width: { type: INT, values: [1] }
         sp_attempts_per_width: { type: INT, values: [1] }
