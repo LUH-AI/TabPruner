@@ -27,7 +27,7 @@ PY_EXPERIMENTER:
 
         prepruner: { type: VARCHAR(20), values: ["TBP", ""] }
         pipeline_order: { type: VARCHAR(50), values: ["sp-int,up-int"] }
-        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_", "up-int,sp-int"] }
+        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_", "sp-int,up-int"] }
         iterator: { type: VARCHAR(20), values: ["fixed", "search"] }
         iterations: { type: INT, values: [50] }
         
