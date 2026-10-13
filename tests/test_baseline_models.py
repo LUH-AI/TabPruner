@@ -72,16 +72,24 @@ class BaselineModelTests(unittest.TestCase):
     def test_limits_and_regression_skip_before_fitting(self):
         app = Mock()
         runner = ExperimenterRunner(app, Mock())
-        runner.cfg = self.config(mode="tabarena", context="TabICL", openml_task_id=123, tabarena_suite_id=457)
-        with patch("experimenter_runner.OpenMLTaskBuilder.build_task",
-                   return_value=SimpleNamespace(dataset_type=2, num_classes=None)), \
-             patch("experimenter_runner.Dataset.get_meta_from_id",
-                   return_value={"num_samples": 100, "num_features": 4}):
-            skipped, reason = runner._should_skip_run()
-        self.assertTrue(skipped)
-        self.assertIn("classification only", reason)
+        for name in ("TabICL", "TabPFN2"):
+            with self.subTest(context=name):
+                runner.cfg = self.config(mode="tabarena", context=name, openml_task_id=123, tabarena_suite_id=457)
+                with patch("experimenter_runner.OpenMLTaskBuilder.build_task",
+                           return_value=SimpleNamespace(dataset_type=2, num_classes=None)), \
+                     patch("experimenter_runner.Dataset.get_meta_from_id",
+                           return_value={"num_samples": 100, "num_features": 4}):
+                    skipped, reason = runner._should_skip_run()
+                self.assertTrue(skipped)
+                self.assertIn("classification only", reason)
         self.assertIsNotNone(BASELINE_CONTEXTS["TabPFN2"].unsupported_reason(1, 10_001, 4, 2))
         self.assertIsNone(BASELINE_CONTEXTS["TabPFN3_5"].unsupported_reason(1, 100_001, 600, 20))
+
+    def test_tabpfn_v2_regressor_is_not_created(self):
+        with patch("context.baseline_context.TabPFNRegressor.create_default_for_version") as create:
+            with self.assertRaisesRegex(ValueError, "classification only"):
+                BASELINE_CONTEXTS["TabPFN2"].create_model(2, "cpu", 7)
+        create.assert_not_called()
 
     def test_new_contexts_require_baseline_mode(self):
         for name in ContextName.ALL - ContextName.PRUNING:

@@ -67,6 +67,8 @@ class TabPFNBaselineContext(BaselineContext):
 
     @classmethod
     def create_model(cls, dataset_type: int, device: str, seed: int) -> Any:
+        if cls.classification_only and dataset_type != DatasetType.CLASSIFICATION:
+            raise ValueError(f"{cls.name} supports classification only in these experiments")
         if dataset_type == DatasetType.CLASSIFICATION:
             estimator = TabPFNClassifier
             checkpoint = cls.classifier_checkpoint
@@ -82,6 +84,7 @@ class TabPFNBaselineContext(BaselineContext):
 class TabPFN2BaselineContext(TabPFNBaselineContext):
     name = ContextName.TABPFN2
     version = ModelVersion.V2
+    classification_only = True
     max_rows = 10_000
     max_features = 500
 

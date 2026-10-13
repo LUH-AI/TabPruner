@@ -344,8 +344,7 @@ class ContextBuilder:
                 model = TabPFNClassifier.create_default_for_version(ModelVersion.V2)
             elif dataset.dataset_type == DatasetType.REGRESSION:
                 raise ValueError(
-                    "TabPFN V2 does not support regression. "
-                    "Use ModelVersion.V2_5 or V2_6."
+                    "TabPFN V2 is restricted to classification in these pruning experiments."
                 )
             else:
                 raise ValueError(f"Unknown dataset_type: {dataset.dataset_type}")

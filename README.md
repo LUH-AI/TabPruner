@@ -235,7 +235,7 @@ continue to use `config/tabpfn_pruning.yml`.
 
 | Baseline context | Checkpoint selection |
 | --- | --- |
-| `TabPFN2` | Official v2 classifier/regressor |
+| `TabPFN2` | Official v2 classifier; classification only to match the pruning experiments |
 | `TabPFN2_5` | Synthetic classifier `v2.5_default-2`; synthetic regressor `v2.5_default` |
 | `RealTabPFN2_5` | Real-data classifier `v2.5_default`; real-data regressor `v2.5_real` |
 | `TabPFN2_6` | Official v2.6 defaults |
