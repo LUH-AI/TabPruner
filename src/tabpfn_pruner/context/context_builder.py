@@ -12,11 +12,11 @@ from tabpfn import TabPFNClassifier, TabPFNRegressor
 from tabpfn.constants import ModelVersion
 
 from constants import ContextName, DatasetType, RunMode
-from context.base_context import BaseContext
+from context.model_context import ModelContext
+from context.baseline_context import BASELINE_CONTEXTS
 from context.fold import Fold, InnerFold, OuterFold, OuterFoldRuntime, OuterFoldRuntimeBuilder
 from context.tabiclv2_context import TabICLv2_Context
-from context.tabpfn_context_2 import TabPFNContext_2
-from context.tabpfn_context_2_5 import TabPFNContext_2_5
+from context.tabpfn_block_context import TabPFN2BlockContext, TabPFN2_5BlockContext
 from context.tabpfn_context_2_6 import TabPFNContext_2_6
 from dataset import Dataset
 from openml_task import OpenMLTask
@@ -25,7 +25,11 @@ from run_config import RunConfig
 
 class ContextBuilder:
     @staticmethod
-    def build_context(cfg: RunConfig, task: Optional[OpenMLTask] = None) -> BaseContext:
+    def build_context(
+        cfg: RunConfig,
+        task: Optional[OpenMLTask] = None,
+        outer_fold_indices: Optional[List[int]] = None,
+    ) -> ModelContext:
         """Load the dataset, build outer/inner fold splits, fit models, and return the appropriate context object."""
         t0 = time.perf_counter()
         metric: Optional[str] = None
@@ -54,12 +58,12 @@ class ContextBuilder:
 
         dataset.print()
 
-        if cfg.inner_fold > 1:
+        if cfg.baseline_only or cfg.inner_fold > 1:
             outer_folds = ContextBuilder._build_outer_folds(
                 dataset=dataset,
                 seed=cfg.seed,
                 n_outer_folds=cfg.outer_fold,
-                n_inner_folds=cfg.inner_fold,
+                n_inner_folds=0 if cfg.baseline_only else cfg.inner_fold,
             )
         elif cfg.inner_fold == 1:
             outer_folds = ContextBuilder._build_outer_folds_single(
@@ -71,7 +75,13 @@ class ContextBuilder:
         else:
             raise ValueError("Inner fold was < 1")
 
+        if outer_fold_indices is not None:
+            outer_folds = [outer_folds[idx] for idx in outer_fold_indices]
+
         device = ContextBuilder._resolve_device(None)
+
+        if cfg.baseline_only:
+            return ContextBuilder._build_baseline_context(cfg, dataset, metric, outer_folds, device)
 
         ctx = ContextBuilder._build_model_context(
             context_name=cfg.context,
@@ -86,6 +96,28 @@ class ContextBuilder:
 
         return ctx
     
+    @staticmethod
+    def _build_baseline_context(
+        cfg: RunConfig, dataset: Dataset, metric: str, outer_folds: List[OuterFold], device: str
+    ) -> ModelContext:
+        """Fit only outer models with explicitly selected baseline checkpoints."""
+        context_class = BASELINE_CONTEXTS[cfg.context]
+        num_classes = int(dataset.y.nunique()) if dataset.dataset_type == DatasetType.CLASSIFICATION else None
+        for fold in outer_folds:
+            reason = context_class.unsupported_reason(
+                dataset.dataset_type, len(fold.train_fold.X), len(dataset.X.columns), num_classes,
+            )
+            if reason is not None:
+                raise ValueError(f"{cfg.context}: {reason}")
+        model = context_class.create_model(dataset.dataset_type, device, cfg.seed)
+        return context_class(
+            dataset=dataset, metric=metric, target_used=dataset.target_name, device=device,
+            average=cfg.qt_avg,
+            outer_fold_runtimes=[
+                OuterFoldRuntimeBuilder.build(base_model=model, outer_fold=fold) for fold in outer_folds
+            ],
+        )
+
     @staticmethod
     def _build_outer_folds_single(
         dataset: Dataset,
@@ -226,6 +258,12 @@ class ContextBuilder:
                 y=y_test,
             )
 
+            if n_inner_folds == 0:
+                outer_folds.append(
+                    OuterFold(train_fold=train_fold, inner_folds=[], test_fold=test_fold)
+                )
+                continue
+
             if dataset.dataset_type == DatasetType.CLASSIFICATION:
                 inner_splitter = StratifiedKFold(
                     n_splits=n_inner_folds,
@@ -297,7 +335,7 @@ class ContextBuilder:
         outer_folds: list[OuterFold],
         target_used: str,
         device: str,
-    ) -> BaseContext:
+    ) -> ModelContext:
         """Instantiate the correct model and context class for the given context name, dataset type, and outer folds."""
         name = str(context_name).strip()
 
@@ -315,7 +353,7 @@ class ContextBuilder:
             outer_fold_runtimes: List[OuterFoldRuntime] = []
             for outer_fold in outer_folds:
                 outer_fold_runtimes.append(OuterFoldRuntimeBuilder.build(base_model=model, outer_fold=outer_fold))
-            return TabPFNContext_2(
+            return TabPFN2BlockContext(
                 outer_fold_runtimes=outer_fold_runtimes,
                 dataset=dataset,
                 metric=metric,
@@ -336,7 +374,7 @@ class ContextBuilder:
             outer_fold_runtimes: List[OuterFoldRuntime] = []
             for outer_fold in outer_folds:
                 outer_fold_runtimes.append(OuterFoldRuntimeBuilder.build(base_model=model, outer_fold=outer_fold))
-            return TabPFNContext_2_5(
+            return TabPFN2_5BlockContext(
                 outer_fold_runtimes=outer_fold_runtimes,
                 dataset=dataset,
                 metric=metric,

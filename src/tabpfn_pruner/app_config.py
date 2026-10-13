@@ -41,6 +41,7 @@ class RunDefaults:
     inner_fold: int
 
     iterator: str
+    baseline_only: bool = False
     pruners: List[str] = field(default_factory=list)
     pipeline_order: Optional[List[str]] = None
     prepruner: Optional[str] = None
@@ -101,6 +102,7 @@ class AppConfigLoader:
             inner_fold=int(run_raw["inner_fold"]),
             runner_outer_fold=int(run_raw.get("runner_outer_fold", -1)),
             iterator=cls._parse_iterator(run_raw["iterator"]),
+            baseline_only=cls._parse_bool(run_raw.get("baseline_only", False)),
             pruners=cls._parse_pruners(run_raw.get("pruners", list(PrunerName.ALL))),
             pipeline_order=cls._parse_pipeline_order(run_raw.get("pipeline_order")),
             prepruner=cls._parse_optional_upper(run_raw.get("prepruner")),

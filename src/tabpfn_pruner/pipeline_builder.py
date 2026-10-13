@@ -22,6 +22,8 @@ class PipelineBuilder:
         """
         Builds a fully pruner pipeline with the run config
         """
+        if not isinstance(ctx, BaseContext):
+            raise ValueError("This model context does not support pruning; use baseline_only=True.")
 
         width_schedule = [10, 20, 50]
         attempts_per_width_by_shortname = {

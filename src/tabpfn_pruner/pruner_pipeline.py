@@ -3,7 +3,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Callable, List, Optional
 
-from context.base_context import ActivePruningState, BaseContext, ModelSnapshot
+from context.base_context import ActivePruningState, BaseContext
+from context.model_context import ModelContext, ModelSnapshot
 from iterator.base_iterator import BaseIterator
 from iterator.runner_iterator import RunnerIterator
 from pruner.base_pruner import BasePruner
@@ -18,9 +19,9 @@ class PrunerPipeline:
     Run this class over an iterator to prune a model context.
     """
 
-    def __init__(self, iterator: BaseIterator, prepruner: Optional[BasePruner] = None) -> None:
+    def __init__(self, iterator: Optional[BaseIterator], prepruner: Optional[BasePruner] = None) -> None:
         """Initialise the pipeline with an iterator, an optional prepruner, and empty step/model state."""
-        self.iterator: BaseIterator = iterator
+        self.iterator: Optional[BaseIterator] = iterator
 
         self.steps: List[BasePruner] = []
         self.step_cfgs: List[Optional[PrunerStep]] = []
@@ -34,19 +35,38 @@ class PrunerPipeline:
         self.base_snap: Optional[ModelSnapshot] = None
         self.final_snap: Optional[ModelSnapshot] = None
 
-        self._last_ctx: Optional[BaseContext] = None
+        self._last_ctx: Optional[ModelContext] = None
         self.prepruner: Optional[BasePruner] = prepruner
 
     def run(
         self,
-        ctx: BaseContext,
+        ctx: ModelContext,
         outer_fold_idx: int,
         on_step_finished: Optional[
             Callable[[PrunerPipeline, Optional[BasePruner], int, int], None]
         ] = None,
+        baseline_only: bool = False,
     ) -> None:
         """Run the full pruning pipeline on the context, optionally invoking a callback after each step."""
         self._last_ctx = ctx
+
+        if baseline_only:
+            self.base_snap = ctx.measure_baseline_snapshot()
+            self.base_model = ctx.model
+            self.base_pruning_state = ctx.current_pruning_state if isinstance(ctx, BaseContext) else None
+            self.final_snap = self.base_snap
+            self.final_model = self.base_model
+            self.final_pruning_state = self.base_pruning_state
+            if on_step_finished is not None:
+                on_step_finished(self, None, 0, outer_fold_idx)
+            print(f"[PIPE] BASELINE: Q_test={self.base_snap.Q_test:.4f} | t={self.base_snap.t_infer_test:.3f}s")
+            return
+
+        if not isinstance(ctx, BaseContext):
+            raise ValueError("This model context does not support pruning; use baseline_only=True.")
+
+        if self.iterator is None:
+            raise ValueError("Pruning requires an iterator.")
 
         ctx.reset_working_to_base()
 

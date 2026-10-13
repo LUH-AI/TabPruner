@@ -200,6 +200,79 @@ The following values are resolved automatically from the OpenML task metadata:
 
 ## `tabarena`
 
+For an evaluation without pruning, set `run.baseline_only: true` in
+`config/config.yml`. With the `py_experimenter` backend, this selects
+`config/tabpfn_baselines.yml`, where the `baseline_only` keyfield is fixed to
+`values: [1]`.
+
+This fits one model on the outer training split and evaluates the test split
+once per selected outer fold. Inner models, validation evaluations, prepruning,
+and pruning iterations are skipped. `context`, seed, outer splits, and metrics
+are unchanged. A single `BASE` log contains test quality and inference time;
+validation fields are null and the final result reuses this evaluation with zero
+pruning iterations. Checkpoint storage remains available, but no pruning runner
+file is exported. This option applies to dataset, task, and tabarena runs.
+
+Use `runner_outer_fold` to select a fold, or `-1` to evaluate all outer folds.
+Keep only one value for each irrelevant pruning keyfield (such as `qt_pct`,
+`iterator`, and `prepruner`) in baseline experiments to avoid duplicate runs.
+The default `baseline_only: false` preserves the pruning workflow.
+
+Model contexts share fold access and quality evaluation through
+`context/model_context.py::ModelContext`. A baseline model only needs to implement
+`context_name` and `predict_for_quality`; fitting remains in the fold runtime
+builder. `BaseContext` extends this interface with pruning state, masks, and
+pruning operations, and remains the parent of the existing TabPFN and TabICL
+contexts. Pruning rejects contexts that only implement `ModelContext`.
+For these baseline contexts, weight/structure and mask-size fields are null,
+and checkpoint storage writes the model without pruning-mask files.
+
+With `run.baseline_only: true`, the application automatically selects
+`config/tabpfn_baselines.yml` for the experiment backend. It uses a separate
+`tabpfn_baselines` database/table and enumerates nine fixed models, with one
+combination per model, task, seed and outer fold. Existing pruning experiments
+continue to use `config/tabpfn_pruning.yml`.
+
+| Baseline context | Checkpoint selection |
+| --- | --- |
+| `TabPFN2` | Official v2 classifier/regressor |
+| `TabPFN2_5` | Synthetic classifier `v2.5_default-2`; synthetic regressor `v2.5_default` |
+| `RealTabPFN2_5` | Real-data classifier `v2.5_default`; real-data regressor `v2.5_real` |
+| `TabPFN2_6` | Official v2.6 defaults |
+| `TabPFN3` | Official v3 defaults |
+| `TabPFN3_5` | `tabpfn-v3.5-20260909.safetensors` |
+| `TabPFN3_5_Fast` | `tabpfn-v3.5-fast-20260909.safetensors` |
+| `TabICL` | Original paper's v1 checkpoint, 32 estimators; classification only |
+| `TabICLv2` | v2 classification/regression checkpoints, 8 estimators |
+
+The two 2.5 entries intentionally distinguish synthetic-only and real-data
+continued pretraining, as documented in the
+[official model card](https://huggingface.co/Prior-Labs/tabpfn_2_5).
+The real-data regression checkpoint is an explicit comparison choice: the
+library's default regression checkpoint is synthetic, even though its default
+classification checkpoint is real-data trained. This is not an exact copy of
+TabArena's RealTabPFN default configuration.
+Historical pruning runs labelled `TabPFN2_5` used the library's mixed defaults
+(real-data classification, synthetic regression); their checkpoint selection
+is preserved. Compare these classification runs against the corresponding
+`RealTabPFN2_5` baseline rather than the synthetic `TabPFN2_5` baseline.
+TabPFN 9 loads the older v2/v2.5 weights into its modern `blocks` layout;
+the pruning builder reuses the existing block-based pruning implementation for
+these checkpoints. Restoring mask/model exports from older library versions has
+not been validated; retain the original runtime for those historical exports.
+
+Baseline logs include checkpoint, seed, estimator setting and library versions
+in `meta`. Unsupported tasks and model-size limits are skipped by the experiment
+backend. Local runs report unsupported combinations as an error. Authentication
+and initial weight downloads use the libraries' normal local setup; Plus and
+Thinking/API models are not included.
+
+Run a small real classification/regression check with
+`python scripts/smoke_baselines.py --offline` (cached weights only), or omit
+`--offline` to permit downloads. Results are saved to
+`artifacts/baseline_smoke_results.json`. These checks use small synthetic datasets
+and are not performance measurements for the Pareto analysis.
+
 Runs experiments for a complete TabArena suite.
 
 Required:

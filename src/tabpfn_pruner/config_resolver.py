@@ -32,6 +32,7 @@ class ConfigResolver:
             runner_outer_fold=app_cfg.run.runner_outer_fold,
             mode=mode,
             iterator=app_cfg.run.iterator,
+            baseline_only=app_cfg.run.baseline_only,
             openml_dataset_id=app_cfg.start.openml_dataset_id,
             openml_task_id=app_cfg.start.openml_task_id,
             tabarena_suite_id=app_cfg.start.tabarena_suite_id,

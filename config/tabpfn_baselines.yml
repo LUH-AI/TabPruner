@@ -1,0 +1,71 @@
+# Used automatically when run.baseline_only is true.
+# Only model, task, seed and selected outer fold vary.
+# Pruning settings are intentionally omitted: baseline_only ignores the defaults
+# inherited from config.yml. outer_fold remains fixed to preserve the splits.
+PY_EXPERIMENTER:
+  n_jobs: 1
+
+  Database:
+    provider: sqlite
+    database: artifacts/db/tabpfn_baselines
+
+    table:
+      name: tabpfn_baselines
+
+      keyfields:
+        run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
+        seed: { type: INT, values: [0,1,2] }
+        baseline_only: { type: INT, values: [1] } # baseline evaluation only
+        outer_fold: {type: INT, values: [3] }
+        runner_outer_fold: { type: INT, values: [0,1,2] }
+
+        context: { type: VARCHAR(20), values: ["TabPFN2", "TabPFN2_5", "RealTabPFN2_5", "TabPFN2_6", "TabPFN3", "TabPFN3_5", "TabPFN3_5_Fast", "TabICL", "TabICLv2"]}
+        openml_task_id: {type: INT, values: [363629] }
+        qt_avg: { type: VARCHAR(20), values: ["macro"] }
+
+      resultfields:
+        final_mode: VARCHAR(64)
+        final_tabarena_suite_id: INT
+        final_target_col: VARCHAR(200)
+        final_metric_cl: VARCHAR(50)
+        final_metric_reg: VARCHAR(50)
+        final_task_type: INT
+        final_openml_dataset_id: INT
+        final_openml_dataset_name: VARCHAR(255)
+        final_Q_test: DOUBLE
+        final_infer_time_test_s: DOUBLE
+        final_iterations_done: INT
+        final_skipped: INT
+        final_skipped_message: VARCHAR(255)
+
+    logtables:
+      pipeline_steps:
+          step: INT
+          kind: VARCHAR(20)
+
+          weights_abs: BIGINT
+          weights_prunable: BIGINT
+          structs_abs: BIGINT
+          structs_prunable: BIGINT
+          weights_active_abs: BIGINT
+          structs_active_abs: BIGINT
+
+          t_infer_val: DOUBLE
+          Q_val: DOUBLE
+          t_infer_test: DOUBLE
+          Q_test: DOUBLE
+
+          memory_bytes_raw: BIGINT
+          memory_bytes_sparsity: BIGINT
+          memory_bytes_raw_zip: BIGINT
+          memory_bytes_sparsity_zip: BIGINT
+
+          ram_val_before_bytes: BIGINT
+          ram_val_peak_bytes: BIGINT
+
+          vram_alloc_val_before_bytes: BIGINT
+          vram_alloc_val_peak_bytes: BIGINT
+
+          outer_fold_idx: INT
+
+          meta: TEXT

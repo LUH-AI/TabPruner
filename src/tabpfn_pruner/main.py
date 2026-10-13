@@ -55,7 +55,8 @@ def main() -> None:
         return
 
     if app_cfg.execution.backend == ExecutionBackend.PY_EXPERIMENTER:
-        pyexp_cfg_path = project_path("config", "tabpfn_pruning.yml")
+        experiment_file = "tabpfn_baselines.yml" if app_cfg.run.baseline_only else "tabpfn_pruning.yml"
+        pyexp_cfg_path = project_path("config", experiment_file)
         log_path = project_path("artifacts", "py-experimenter.log")
 
         run_pyexperimenter(

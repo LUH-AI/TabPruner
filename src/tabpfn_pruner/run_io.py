@@ -19,8 +19,8 @@ from context.base_context import (
     ActiveMLPState,
     ActivePruningState,
     ActiveTransformerBlockState,
-    ModelSnapshot,
 )
+from context.model_context import ModelSnapshot
 from paths import PROJECT_ROOT, project_path
 from pruner.base_pruner import BasePruner
 from pruner.transformer_block_pruner import TransformerBlockPruner
@@ -158,7 +158,7 @@ class RunIO:
         """Serialize a model to raw bytes, using a wrapped checkpoint format for TabICLv2 models."""
         buffer = io.BytesIO()
 
-        if self.cfg.context == ContextName.TABICLV2:
+        if self.cfg.context in {ContextName.TABICL, ContextName.TABICLV2}:
             checkpoint = {
                 "__format__": "tabiclv2_model_with_backbone_v1",
                 "wrapper": model,
@@ -310,7 +310,7 @@ class RunIO:
         pruning_state: Optional[ActivePruningState],
         checkpoint_name: str,
         outer_fold_idx: int,
-    ) -> Tuple[int, int, int, int]:
+    ) -> Tuple[int, Optional[int], int, Optional[int]]:
         """Serialize and write the model and sparse pruning state to disk according to the configured storage modes, returning their raw and zipped byte sizes."""
         fold_dir = self._get_fold_dir("checkpoints", outer_fold_idx)
         step_dir = fold_dir / checkpoint_name
@@ -333,15 +333,9 @@ class RunIO:
         zipped_model_bytes = self._zip_to_bytes(raw_model_bytes)
         bytes_raw_zip = len(zipped_model_bytes)
 
-        sparse_pruning_state = self._pruning_state_to_sparse_checkpoint(pruning_state)
-
-        sparse_buffer = io.BytesIO()
-        torch.save(sparse_pruning_state, sparse_buffer)
-        sparse_pruning_bytes = sparse_buffer.getvalue()
-        bytes_sparsity = len(sparse_pruning_bytes)
-
-        zipped_sparse_pruning_bytes = self._zip_to_bytes(sparse_pruning_bytes)
-        bytes_sparsity_zip = len(zipped_sparse_pruning_bytes)
+        sparse_pruning_bytes, zipped_sparse_pruning_bytes = self._serialize_pruning_state(pruning_state)
+        bytes_sparsity = len(sparse_pruning_bytes) if sparse_pruning_bytes is not None else None
+        bytes_sparsity_zip = len(zipped_sparse_pruning_bytes) if zipped_sparse_pruning_bytes is not None else None
 
         if not self._last_storage_modes:
             return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
@@ -350,17 +344,30 @@ class RunIO:
             with open(model_path, "wb") as f:
                 f.write(raw_model_bytes)
 
-            with open(pruning_state_sparse_path, "wb") as f:
-                f.write(sparse_pruning_bytes)
+            if sparse_pruning_bytes is not None:
+                with open(pruning_state_sparse_path, "wb") as f:
+                    f.write(sparse_pruning_bytes)
 
         if StorageMode.ZIPPED in self._last_storage_modes:
             with open(model_zip_path, "wb") as f:
                 f.write(zipped_model_bytes)
 
-            with open(pruning_state_sparse_zip_path, "wb") as f:
-                f.write(zipped_sparse_pruning_bytes)
+            if zipped_sparse_pruning_bytes is not None:
+                with open(pruning_state_sparse_zip_path, "wb") as f:
+                    f.write(zipped_sparse_pruning_bytes)
 
         return bytes_raw, bytes_sparsity, bytes_raw_zip, bytes_sparsity_zip
+
+    def _serialize_pruning_state(
+        self, pruning_state: Optional[ActivePruningState]
+    ) -> Tuple[Optional[bytes], Optional[bytes]]:
+        """Serialize available pruning state; baseline models have no mask artifact."""
+        if pruning_state is None:
+            return None, None
+        buffer = io.BytesIO()
+        torch.save(self._pruning_state_to_sparse_checkpoint(pruning_state), buffer)
+        raw = buffer.getvalue()
+        return raw, self._zip_to_bytes(raw)
 
     def _zip_to_bytes(self, data: bytes) -> bytes:
         """Compress raw bytes with DEFLATE (falling back to STORED) and return the resulting ZIP archive as bytes."""
@@ -396,18 +403,14 @@ class RunIO:
 
         zipped_model_bytes = self._zip_to_bytes(raw_model_bytes)
 
-        sparse_pruning_state = self._pruning_state_to_sparse_checkpoint(pipeline.final_pruning_state)
-
-        sparse_buffer = io.BytesIO()
-        torch.save(sparse_pruning_state, sparse_buffer)
-        sparse_pruning_bytes = sparse_buffer.getvalue()
-
-        zipped_sparse_pruning_bytes = self._zip_to_bytes(sparse_pruning_bytes)
+        sparse_pruning_bytes, zipped_sparse_pruning_bytes = self._serialize_pruning_state(pipeline.final_pruning_state)
 
         pipeline.final_snap.bytes_raw = len(raw_model_bytes)
-        pipeline.final_snap.bytes_sparsity = len(sparse_pruning_bytes)
+        pipeline.final_snap.bytes_sparsity = len(sparse_pruning_bytes) if sparse_pruning_bytes is not None else None
         pipeline.final_snap.bytes_raw_zip = len(zipped_model_bytes)
-        pipeline.final_snap.bytes_sparsity_zip = len(zipped_sparse_pruning_bytes)
+        pipeline.final_snap.bytes_sparsity_zip = (
+            len(zipped_sparse_pruning_bytes) if zipped_sparse_pruning_bytes is not None else None
+        )
 
         if not self._last_storage_modes:
             print("Final not saved because storage_mode is empty.")
@@ -417,15 +420,17 @@ class RunIO:
             with open(final_model_path, "wb") as f:
                 f.write(raw_model_bytes)
 
-            with open(final_pruning_state_sparse_path, "wb") as f:
-                f.write(sparse_pruning_bytes)
+            if sparse_pruning_bytes is not None:
+                with open(final_pruning_state_sparse_path, "wb") as f:
+                    f.write(sparse_pruning_bytes)
 
         if StorageMode.ZIPPED in self._last_storage_modes:
             with open(final_model_zip_path, "wb") as f:
                 f.write(zipped_model_bytes)
 
-            with open(final_pruning_state_sparse_zip_path, "wb") as f:
-                f.write(zipped_sparse_pruning_bytes)
+            if zipped_sparse_pruning_bytes is not None:
+                with open(final_pruning_state_sparse_zip_path, "wb") as f:
+                    f.write(zipped_sparse_pruning_bytes)
 
         print(f"Final saved: {final_dir}")
         return str(final_model_path)

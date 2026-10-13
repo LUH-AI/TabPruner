@@ -5,7 +5,8 @@ from typing import Callable, List, Optional, Tuple
 
 from cli import CLI
 from constants import ClassificationMetric, RegressionMetric, RunMode, SplitName
-from context.base_context import BaseContext, QualityResult
+from context.base_context import BaseContext
+from context.model_context import ModelContext, QualityResult
 from context.context_builder import ContextBuilder
 from context.tabiclv2_context import TabICLv2_Context
 from openml_task import OpenMLTask
@@ -27,7 +28,7 @@ class RunExecuter:
         self.pipeline: PrunerPipeline
         self.pipelines: List[Tuple[int, PrunerPipeline]] = []
         self.io: RunIO
-        self.ctx: BaseContext
+        self.ctx: ModelContext
         self._save_threads: List[threading.Thread] = []
 
     def _compute_qt_abs(self, base_quality_result: QualityResult, qt_pct: float) -> float:
@@ -97,13 +98,21 @@ class RunExecuter:
                     raise ValueError(f"mode='{cfg.mode}' requires openml_task_id.")
                 task = OpenMLTaskBuilder().build_task(cfg.openml_task_id)
 
-            self.ctx = ContextBuilder.build_context(cfg, task=task)
+            baseline_folds = (
+                self._get_outer_folds_to_run(cfg, cfg.outer_fold) if cfg.baseline_only else None
+            )
+            self.ctx = ContextBuilder.build_context(cfg, task=task, outer_fold_indices=baseline_folds)
+
+            if not cfg.baseline_only and not isinstance(self.ctx, BaseContext):
+                raise ValueError("This model context does not support pruning; use baseline_only=True.")
 
             total_outer = len(self.ctx.outer_fold_runtimes)
             if total_outer <= 0:
                 raise ValueError("No outer_fold_runtimes available.")
 
-            outer_folds_to_run = self._get_outer_folds_to_run(cfg, total_outer)
+            outer_folds_to_run = (
+                baseline_folds if baseline_folds is not None else self._get_outer_folds_to_run(cfg, total_outer)
+            )
 
             print(
                 f"[RUN] total_outer_folds={total_outer} | "
@@ -111,26 +120,30 @@ class RunExecuter:
                 f"execute={outer_folds_to_run}"
             )
 
-            for outer_idx in outer_folds_to_run:
+            for runtime_idx, outer_idx in enumerate(outer_folds_to_run):
                 print(f"\n{'=' * 80}")
-                print(f"START OUTER FOLD {outer_idx + 1}/{total_outer}")
+                print(f"START OUTER FOLD {outer_idx + 1}/{cfg.outer_fold}")
                 print(f"{'=' * 80}")
 
-                self.ctx.active_outer_fold_idx = outer_idx
-                self.ctx.reset_working_to_base()
+                self.ctx.active_outer_fold_idx = runtime_idx if cfg.baseline_only else outer_idx
+                if isinstance(self.ctx, BaseContext):
+                    self.ctx.reset_working_to_base()
 
-                print("Compute baseline quality:")
-                base_quality_result: QualityResult = self.ctx.compute_quality(SplitName.VAL)
-                base_qt_abs = self._compute_qt_abs(base_quality_result, cfg.qt_pct)
+                if cfg.baseline_only:
+                    pipeline = PrunerPipeline(iterator=None)
+                else:
+                    print("Compute baseline quality:")
+                    base_quality_result: QualityResult = self.ctx.compute_quality(SplitName.VAL)
+                    base_qt_abs = self._compute_qt_abs(base_quality_result, cfg.qt_pct)
 
-                print(
-                    f"[RUN] outer_fold={outer_idx} | "
-                    f"baseline_Q={base_quality_result.metric_value:.6f} | "
-                    f"baseline_t={base_quality_result.duration_time:.4f}s | "
-                    f"QT_abs={base_qt_abs:.6f}"
-                )
+                    print(
+                        f"[RUN] outer_fold={outer_idx} | "
+                        f"baseline_Q={base_quality_result.metric_value:.6f} | "
+                        f"baseline_t={base_quality_result.duration_time:.4f}s | "
+                        f"QT_abs={base_qt_abs:.6f}"
+                    )
 
-                pipeline = PipelineBuilder().build(cfg, ctx=self.ctx, qt_abs=base_qt_abs)
+                    pipeline = PipelineBuilder().build(cfg, ctx=self.ctx, qt_abs=base_qt_abs)
 
                 def handle_step_finished(
                     pipeline_obj: PrunerPipeline,
@@ -168,9 +181,13 @@ class RunExecuter:
                         ctx=self.ctx,
                         outer_fold_idx=outer_idx,
                         on_step_finished=handle_step_finished,
+                        baseline_only=cfg.baseline_only,
                     )
 
-                    self.io.save_runner_config(pipeline, outer_idx)
+                    if not cfg.baseline_only:
+                        self.io.save_runner_config(pipeline, outer_idx)
+                    else:
+                        self._join_save_threads()
                     self.io.save_final_model(pipeline, outer_idx)
 
                     self.pipeline = pipeline

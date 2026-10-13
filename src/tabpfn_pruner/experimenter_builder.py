@@ -73,6 +73,9 @@ class ExperimenterBuilder:
         start = app_cfg.start
         run = app_cfg.run
 
+        if "baseline_only" in parameters and parameters["baseline_only"] is not None:
+            run.baseline_only = self._parse_bool(parameters["baseline_only"])
+
         if "openml_task_id" in parameters and parameters["openml_task_id"] is not None:
             start.openml_task_id = int(parameters["openml_task_id"])
 

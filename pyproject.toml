@@ -40,7 +40,7 @@ experiments = [
   "py-experimenter==1.4.2",
   "pymysql==1.1.2",
   "tabicl==2.0.3",
-  "tabpfn==7.0.1",
+  "tabpfn==9.1.0",
 ]
 
 test = [

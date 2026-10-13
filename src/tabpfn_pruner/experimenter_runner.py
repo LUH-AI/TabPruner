@@ -12,6 +12,7 @@ from app_config import AppConfig
 from config_resolver import ConfigResolver
 from constants import FIXED_MARKER, ContextName, DatasetType, IteratorType, RunMode
 from context.base_context import ModelSnapshot
+from context.baseline_context import BASELINE_CONTEXTS, BaselineContext
 from dataset import Dataset
 from openml_task import OpenMLTask
 from openml_task_builder import OpenMLTaskBuilder
@@ -65,6 +66,23 @@ class ExperimenterRunner:
 
         if self.cfg.openml_task_id is not None:
             task = OpenMLTaskBuilder().build_task(self.cfg.openml_task_id)
+
+        if self.cfg.baseline_only and task is not None:
+            meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)
+            num_samples = int(meta["num_samples"])
+            if self.cfg.mode == RunMode.TABARENA and num_samples > 2500 and self.cfg.seed >= 3:
+                return True, "too many samples for additional seeds. TabArena rules"
+            train_rows = num_samples - num_samples // self.cfg.outer_fold
+            num_features = meta.get("num_features")
+            if num_features is None:
+                dataset = Dataset.load_from_openml(
+                    self.cfg.openml_dataset_id, self.cfg.target_col, task.dataset_type,
+                )
+                num_features = len(dataset.X.columns)
+            reason = BASELINE_CONTEXTS[self.cfg.context].unsupported_reason(
+                task.dataset_type, train_rows, int(num_features), task.num_classes,
+            )
+            return reason is not None, reason
 
         if self.cfg.mode == RunMode.TABARENA:
             if task is None:
@@ -143,6 +161,9 @@ class ExperimenterRunner:
                             f"features={num_features}"
                         )
                         return True, "features exceed 2000 limit"
+
+        if self.cfg.baseline_only:
+            return False, None
 
         if self.cfg.iterator == IteratorType.FIXED:
             if self.cfg.pruners != [FIXED_MARKER]:
@@ -295,7 +316,10 @@ class ExperimenterRunner:
                 kind="BASE",
                 snap=pipeline.base_snap,
                 outer_fold_idx=outer_fold_idx,
-                meta={},
+                meta=(
+                    self.run_executer.ctx.model_metadata()
+                    if self.cfg.baseline_only and isinstance(self.run_executer.ctx, BaselineContext) else {}
+                ),
             )
             return
 

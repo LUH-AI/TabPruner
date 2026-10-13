@@ -4,7 +4,8 @@ numpy==2.0.2
 pandas==2.3.2
 scikit-learn==1.6.1
 openml==0.15.1
-tabpfn==2.2.1
+tabpfn==9.1.0
+tabicl==2.0.3
 torch==2.7.0
 py-experimenter==1.4.2
 codecarbon==2.8.4

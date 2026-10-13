@@ -25,6 +25,7 @@ class RunConfig:
 
     mode: str
     iterator: str
+    baseline_only: bool = False
 
     openml_dataset_id: Optional[int] = None
     openml_task_id: Optional[int] = None
@@ -80,9 +81,17 @@ class RunConfig:
         """Raise ValueError if any required fields for the current mode or iterator are missing."""
         self._validate_mode_requirements()
 
+        if self.baseline_only:
+            if self.mode not in {RunMode.DATASET, RunMode.TASK, RunMode.TABARENA}:
+                raise ValueError("baseline_only requires dataset, task or tabarena mode.")
+            return
+
         if self.mode == RunMode.RESTORE:
             self._validate_restore_requirements()
             return
+
+        if self.context not in ContextName.PRUNING:
+            raise ValueError(f"{self.context} requires baseline_only=True; pruning is not implemented.")
 
         self._validate_iterator_requirements()
 
@@ -123,10 +132,10 @@ class RunConfig:
 
     def _validate_restore_requirements(self) -> None:
         """Verify that context and at least one metric are set for restore mode."""
-        if self.context not in ContextName.ALL:
+        if self.context not in ContextName.PRUNING:
             raise ValueError(
                 f"Invalid context for restore: {self.context!r}. "
-                f"Allowed values are: {sorted(ContextName.ALL)}"
+                f"Allowed values are: {sorted(ContextName.PRUNING)}"
             )
 
         if self.metric_cl is None and self.metric_reg is None:
