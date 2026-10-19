@@ -75,7 +75,7 @@ class TabPFNBaselineContext(BaselineContext):
         else:
             estimator = TabPFNRegressor
             checkpoint = cls.regressor_checkpoint
-        options = {"device": device, "random_state": seed}
+        options = {"device": device, "random_state": seed, "ignore_pretraining_limits": True}
         if checkpoint is not None:
             options["model_path"] = prepend_cache_path(checkpoint)
         return estimator.create_default_for_version(cls.version, **options)
