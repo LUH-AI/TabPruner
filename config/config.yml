@@ -58,14 +58,14 @@ run:
   qt_pct: 5.0 # quality threshold to limit the quality loss
   seed: 0 # seed is shuffling the parameters for the entrie run
   outer_fold: 3 # the amount of outer folds
-  inner_fold: 8 # when set to 1: 80/20 is used
+  inner_fold: 1 # smoke test: one 80/20 validation split
   runner_outer_fold: 0 # the fold that is executed on
 
-  iterator: search  # search | fixed | runner
-  pruners: [UP-INT, SP-INT]  # UP-INT | SP-INT
-  pipeline_order: null  # null or list from [TBP, UP-INT, SP-INT]
+  iterator: fixed  # smoke test: at most one accepted pruning step
+  pruners: [UP-INT]  # smoke test: one pruning method
+  pipeline_order: [UP-INT]  # smoke test: no additional pruning methods
   prepruner: null  # null | TBP | UP-INT | SP-INT
-  iterations: 20 # the maximum amount of iterations
+  iterations: 1 # smoke test: stop after the first accepted pruning step
 
   metric_cl: area_under_roc_curve  # predictive_accuracy | f_measure | area_under_roc_curve | log_loss
   metric_reg: root_mean_squared_error  # mean_squared_error | root_mean_squared_error | mean_absolute_error
@@ -79,5 +79,5 @@ run:
   max_intervals_limit: 100 # the maximum amount of intervals. When this value is reached, the algorithm stops 
 
   debug_print: true
-  context: TabICLv2  # baseline: also RealTabPFN2_5 | TabPFN3 | TabPFN3_5 | TabPFN3_5_Fast | TabICL
+  context: TabPFN3  # pruning: TabPFN2 | TabPFN2_5 | TabPFN2_6 | TabPFN3 | TabPFN3_5 | TabPFN3_5_Fast | TabICLv2; baseline additionally supports RealTabPFN2_5 | TabICL
   storage_mode: null  # normal | zipped; [normal, zipped] | null ; determines whether files are stored. When set to null, no files will be stored
