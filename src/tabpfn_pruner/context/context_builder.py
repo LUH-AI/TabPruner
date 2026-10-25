@@ -18,6 +18,7 @@ from context.fold import Fold, InnerFold, OuterFold, OuterFoldRuntime, OuterFold
 from context.tabiclv2_context import TabICLv2_Context
 from context.tabpfn_block_context import TabPFN2BlockContext, TabPFN2_5BlockContext
 from context.tabpfn_context_2_6 import TabPFNContext_2_6
+from context.tabpfn_context_3 import TabPFNContext_3, TabPFNContext_3_5, TabPFNContext_3_5Fast
 from dataset import Dataset
 from openml_task import OpenMLTask
 from run_config import RunConfig
@@ -90,6 +91,8 @@ class ContextBuilder:
             outer_folds=outer_folds,
             target_used=dataset.target_name,
             device=device,
+            seed=cfg.seed,
+            average=cfg.qt_avg,
         )
 
         print(f"Total init time: {time.perf_counter() - t0:.2f}s")
@@ -335,6 +338,8 @@ class ContextBuilder:
         outer_folds: list[OuterFold],
         target_used: str,
         device: str,
+        seed: int = 0,
+        average: str = "macro",
     ) -> ModelContext:
         """Instantiate the correct model and context class for the given context name, dataset type, and outer folds."""
         name = str(context_name).strip()
@@ -400,6 +405,23 @@ class ContextBuilder:
                 metric=metric,
                 target_used=target_used,
                 device=device,
+            )
+
+        if name in {ContextName.TABPFN3, ContextName.TABPFN3_5, ContextName.TABPFN3_5_FAST}:
+            model = BASELINE_CONTEXTS[name].create_model(dataset.dataset_type, device, seed)
+            # Pruning changes weights/blocks between predictions. Cached training
+            # representations would otherwise bypass those changes.
+            model.fit_mode = "fit_preprocessors"
+            context_class = {
+                ContextName.TABPFN3: TabPFNContext_3,
+                ContextName.TABPFN3_5: TabPFNContext_3_5,
+                ContextName.TABPFN3_5_FAST: TabPFNContext_3_5Fast,
+            }[name]
+            return context_class(
+                outer_fold_runtimes=[
+                    OuterFoldRuntimeBuilder.build(base_model=model, outer_fold=fold) for fold in outer_folds
+                ],
+                dataset=dataset, metric=metric, target_used=target_used, device=device, average=average,
             )
 
         if name == ContextName.TABICLV2:

@@ -52,6 +52,13 @@ class PassthroughBlockTabPFN(BasePassthroughBlock):
         )
 
 
+class PassthroughBlockTabPFN3(PassthroughBlockTabPFN):
+    """Preserve the (hidden states, KV entry) contract of v3/v3.5 ICL blocks."""
+
+    def forward(self, x_BRE: Any, *args: Any, **kwargs: Any) -> Any:
+        return x_BRE, None
+
+
 class PassthroughBlockTabICL(BasePassthroughBlock):
     """
     Passthrough for TabICL blocks.

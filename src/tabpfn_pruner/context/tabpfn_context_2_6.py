@@ -64,16 +64,13 @@ class TabPFNContext_2_6(BaseContext):
 
     def capture_current_pruning_state(self, model: Optional[Any] = None) -> ActivePruningState:
         """Snapshot the current pruning state of all transformer blocks and their MLP weight masks."""
-        backbone = self.find_backbone(model=model)
-        blocks = getattr(backbone, "blocks", None)
-
-        if not isinstance(blocks, nn.ModuleList):
-            raise RuntimeError("No valid blocks container found.")
+        block_view = self.get_transformer_blocks(model=model)
+        blocks = block_view.container
 
         state_blocks: List[ActiveTransformerBlockState] = []
 
         for block_idx, block in enumerate(blocks):
-            block_path = f"blocks.{block_idx}"
+            block_path = f"{block_view.path}.{block_idx}"
 
             block_state = ActiveTransformerBlockState(
                 path=block_path,
@@ -128,11 +125,11 @@ class TabPFNContext_2_6(BaseContext):
         container = block_view.container
 
         for block_state in pruning_state.blocks:
-            parts = block_state.path.split(".")
-            if len(parts) != 2 or parts[0] != "blocks":
+            container_path, block_index = block_state.path.rsplit(".", 1)
+            if container_path != block_view.path:
                 raise RuntimeError(f"Invalid block path: {block_state.path}")
 
-            block_idx = int(parts[1])
+            block_idx = int(block_index)
 
             if block_state.removed:
                 if block_idx not in block_backups:
@@ -344,12 +341,13 @@ class TabPFNContext_2_6(BaseContext):
 
 
     def iter_prunable_linear_modules(self, model: Optional[Any] = None) -> List[nn.Linear]:
-        """Return a list of all prunable MLP linear modules (blocks.N.mlp.0 and blocks.N.mlp.2) in the backbone."""
+        """Return the two MLP projections in each prunable transformer block."""
         mods: List[nn.Linear] = []
+        block_path = re.escape(self.get_transformer_blocks(model=model).path)
         for name, m in self.find_backbone(model=model).named_modules():
             if not isinstance(m, nn.Linear):
                 continue
-            if not re.fullmatch(r"blocks\.\d+\.mlp\.(0|2)", name):
+            if not re.fullmatch(rf"{block_path}\.\d+\.mlp\.(0|2)", name):
                 continue
             if hasattr(m, "weight") and isinstance(m.weight, torch.Tensor):
                 mods.append(m)
@@ -414,6 +412,22 @@ class TabPFNContext_2_6(BaseContext):
         return int(total)
 
 
+    def _removed_nonprunable_counts(self) -> tuple[int, int]:
+        """Account for attention, biases and norms removed by pending block pruning."""
+        weights = structures = 0
+        for block_state in self._get_pruning_state_for_eval(use_working_state=True).blocks:
+            if not block_state.removed:
+                continue
+            block = self._get_module_by_path(block_state.path)
+            if isinstance(block, BasePassthroughBlock):
+                continue
+            prunable_mlps = [self._get_module_by_path(mlp.path) for mlp in block_state.mlps]
+            weights += sum(int((parameter != 0).sum().item()) for parameter in block.parameters())
+            weights -= sum(int((mlp.weight != 0).sum().item()) for mlp in prunable_mlps)
+            structures += sum(self._count_active_outputs(module) for module in block.modules()
+                              if isinstance(module, nn.Linear) and module not in prunable_mlps)
+        return weights, structures
+
     def get_current_weights_active_abs(self, model: Optional[Any] = None) -> int:
         """Return the total count of non-zero parameter values across the entire backbone."""
         if model is not None:
@@ -429,7 +443,8 @@ class TabPFNContext_2_6(BaseContext):
         base_prunable_active = self.get_current_weights_prunable(model=self.model)
         state_prunable_active = self.get_current_weights_prunable(model=None)
 
-        return int(base_active_total - base_prunable_active + state_prunable_active)
+        removed_weights, _ = self._removed_nonprunable_counts()
+        return int(base_active_total - base_prunable_active + state_prunable_active - removed_weights)
 
 
     def get_current_structures_active_abs(self, model: Optional[Any] = None) -> int:
@@ -445,7 +460,8 @@ class TabPFNContext_2_6(BaseContext):
         base_prunable_active = self.get_current_structures_prunable(model=self.model)
         state_prunable_active = self.get_current_structures_prunable(model=None)
 
-        return int(base_active_total - base_prunable_active + state_prunable_active)
+        _, removed_structures = self._removed_nonprunable_counts()
+        return int(base_active_total - base_prunable_active + state_prunable_active - removed_structures)
 
 
     def get_active_weights(self, seed: int, model: Optional[Any] = None) -> WeightView:
@@ -664,13 +680,14 @@ class TabPFNContext_2_6(BaseContext):
     def print_prunable_overview(self, model: Optional[Any] = None) -> None:
         """Print the name and weight shape of each prunable MLP linear module in the backbone."""
         selected: List[Tuple[str, nn.Linear]] = []
+        block_path = re.escape(self.get_transformer_blocks(model=model).path)
 
         for name, module in self.find_backbone(model=model).named_modules():
             if not isinstance(module, nn.Linear):
                 continue
             if not hasattr(module, "weight") or not isinstance(module.weight, torch.Tensor):
                 continue
-            if re.fullmatch(r"blocks\.\d+\.mlp\.(0|2)", name):
+            if re.fullmatch(rf"{block_path}\.\d+\.mlp\.(0|2)", name):
                 selected.append((name, module))
 
         print("\n" + "=" * 100)

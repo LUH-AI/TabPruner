@@ -339,7 +339,46 @@ Supported contexts:
 - `TabPFN2`
 - `TabPFN2_5`
 - `TabPFN2_6`
+- `TabPFN3`
+- `TabPFN3_5`
+- `TabPFN3_5_Fast`
 - `TabICLv2`
+
+TabPFN-3, TabPFN-3.5 and TabPFN-3.5-Fast pruning uses the two MLP projections and complete
+blocks in `icl_blocks`. Feature-distribution encoders, column aggregation and
+output heads are retained. Block replacements preserve the `(hidden_states,
+kv_entry)` return contract. Pruning uses `fit_preprocessors` so cached backbone
+representations cannot bypass changed weights. Select the model with
+`run.context` or the `context` grid in `config/tabpfn_pruning.yml`.
+
+Run the pruning and database integration tests without pretrained downloads:
+
+```bash
+python -m unittest discover -s tests -p "test_tabpfn3_pruning.py" -v
+```
+
+These tests use small randomly initialized instances of the real model
+architectures and a temporary SQLite database with the production PyExperimenter
+result/log schema. They do not write to the experiment database.
+
+To check cached pretrained checkpoints on CPU against small samples of the
+locally cached OpenML tasks:
+
+```bash
+python scripts/check_pretrained_pruning.py --output runs/pretrained-check --model-timeout 900
+```
+
+This checks both classification and regression using the production context
+builder, one estimator, 48 training rows and 8 evaluation rows. For each task it
+applies and restores one unstructured, structured and transformer-block pruning
+step separately. Snapshot counters are checked against the physically modified
+parameters and active rows; predictions and inference timing are evaluated again.
+The complete pretrained backbone is retained. This is a functional check, not a
+full experiment or a quality/speed benchmark. Tasks with more than 2,500 rows are
+reported as deferred by default; `--max-task-rows`, `--task-ids` and the timeout
+options control the scope. JSONL, CSV and per-model logs are written to the output
+folder, separately from the experiment database. Use a fresh output folder for
+each run.
 
 ---
 

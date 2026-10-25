@@ -90,7 +90,7 @@ class ContextName:
         TABICLV2,
     }
 
-    PRUNING: Set[str] = {TABPFN2, TABPFN2_5, TABPFN2_6, TABICLV2}
+    PRUNING: Set[str] = {TABPFN2, TABPFN2_5, TABPFN2_6, TABPFN3, TABPFN3_5, TABPFN3_5_FAST, TABICLV2}
 
 
 class SplitName:

@@ -88,7 +88,9 @@ class ExperimenterRunner:
             if task is None:
                 raise ValueError("mode='tabarena' requires openml_task_id.")
         
-            if self.cfg.context in {ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6}:
+            if self.cfg.context in {
+                ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6, ContextName.TABPFN3,
+            }:
                 if self.cfg.openml_task_id == 363691:
                     print(
                         f"[SKIP] model={self.cfg.context} | "
@@ -161,6 +163,18 @@ class ExperimenterRunner:
                             f"features={num_features}"
                         )
                         return True, "features exceed 2000 limit"
+
+        if (
+            self.cfg.mode == RunMode.TABARENA and not self.cfg.baseline_only
+            and self.cfg.context in {ContextName.TABPFN3, ContextName.TABPFN3_5, ContextName.TABPFN3_5_FAST}
+        ):
+            meta = Dataset.get_meta_from_id(self.cfg.openml_dataset_id)
+            train_rows = int(meta["num_samples"]) - int(meta["num_samples"]) // self.cfg.outer_fold
+            reason = BASELINE_CONTEXTS[self.cfg.context].unsupported_reason(
+                task.dataset_type, train_rows, int(meta["num_features"]), task.num_classes,
+            )
+            if reason is not None:
+                return True, reason
 
         if self.cfg.baseline_only:
             return False, None
