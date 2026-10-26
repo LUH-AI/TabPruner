@@ -6,15 +6,15 @@ PY_EXPERIMENTER:
     database: tabpfn_pruning
 
     table:
-      name: tabpfn_pruning
+      name: tabpfn_pruning_smoke # separate table for one-step checks
 
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
-        seed: { type: INT, values: [0,1,2,3,4,5,6,7,8,9] }
+        seed: { type: INT, values: [0] }
         baseline_only: { type: INT, values: [0] } # 1: baseline only; overrides config.yml
         outer_fold: {type: INT, values: [3] }
-        inner_fold: {type: INT, values: [8] }
-        runner_outer_fold: { type: INT, values: [0,1,2] }
+        inner_fold: {type: INT, values: [1] }
+        runner_outer_fold: { type: INT, values: [0] }
 
         context: { type: VARCHAR(20), values: ["TabPFN3", "TabPFN3_5", "TabPFN3_5_Fast"]}
         openml_task_id: {type: INT, values: [363629] }
@@ -23,14 +23,14 @@ PY_EXPERIMENTER:
 
         metric_cl: { type: VARCHAR(50), values: ["f_measure"] }
         metric_reg: { type: VARCHAR(50), values: ["root_mean_squared_error"] }
-        qt_pct: { type: DOUBLE, values: [1, 5] }
+        qt_pct: { type: DOUBLE, values: [5] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
 
-        prepruner: { type: VARCHAR(20), values: ["TBP", ""] }
-        pipeline_order: { type: VARCHAR(50), values: ["sp-int,up-int"] }
-        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_", "sp-int,up-int"] }
-        iterator: { type: VARCHAR(20), values: ["fixed", "search"] }
-        iterations: { type: INT, values: [50] }
+        prepruner: { type: VARCHAR(20), values: [""] }
+        pipeline_order: { type: VARCHAR(50), values: ["up-int"] }
+        pruners: { type: VARCHAR(50), values: ["_EXE_FIXED_"] } # required fixed-iterator marker; pipeline_order selects UP-INT
+        iterator: { type: VARCHAR(20), values: ["fixed"] }
+        iterations: { type: INT, values: [1] }
         
         explorer_min_intervals: { type: INT, values: [1] }
         explorer_max_depth: { type: INT, values: [2] }
