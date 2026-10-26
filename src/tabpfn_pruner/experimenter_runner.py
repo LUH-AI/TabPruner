@@ -89,7 +89,7 @@ class ExperimenterRunner:
                 raise ValueError("mode='tabarena' requires openml_task_id.")
         
             if self.cfg.context in {
-                ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6, ContextName.TABPFN3,
+                ContextName.TABPFN2, ContextName.TABPFN2_5, ContextName.TABPFN2_6,
             }:
                 if self.cfg.openml_task_id == 363691:
                     print(

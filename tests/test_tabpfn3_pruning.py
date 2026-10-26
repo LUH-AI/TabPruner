@@ -326,7 +326,7 @@ class TabPFN3PruningTests(unittest.TestCase):
     def test_skip_rules_for_new_models(self):
         for version in VERSION_CONTEXTS:
             runner = ExperimenterRunner(Mock(), Mock())
-            runner.cfg = self.config(version, mode="tabarena", openml_task_id=123, tabarena_suite_id=457)
+            runner.cfg = self.config(version, mode="tabarena", openml_task_id=363691, tabarena_suite_id=457)
             task = SimpleNamespace(dataset_type=1, num_classes=2)
             with (
                 patch("experimenter_runner.OpenMLTaskBuilder.build_task", return_value=task),
