@@ -361,6 +361,24 @@ These tests use small randomly initialized instances of the real model
 architectures and a temporary SQLite database with the production PyExperimenter
 result/log schema. They do not write to the experiment database.
 
+Pruning fits only the selected outer folds, while preserving the original split
+indices in checkpoints, runner files and database callbacks. The context retains
+one isolated set of fitted runtimes. Validation, test and search predictions
+apply and restore masks one model at a time, keeping temporary weight backups
+bounded to the model currently being evaluated.
+
+Historical snapshots remain independent model copies. The executor permits only
+one background save at a time and releases a step snapshot only after checkpoint
+serialization and the result callback complete. The initial model copy is
+released after its baseline snapshot is processed; the final model is kept until
+final serialization. Background save failures propagate to the experiment runner.
+Regression tests cover normal/zipped checkpoints, sparse restoration, runner
+replay, multiple outer folds and failures during prediction or persistence:
+
+```bash
+python -m unittest discover -s tests -p "test_pruning_memory.py" -v
+```
+
 To check cached pretrained checkpoints on CPU against small samples of the
 locally cached OpenML tasks:
 

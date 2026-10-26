@@ -6,8 +6,8 @@ from typing import Callable, List, Optional, Tuple
 from cli import CLI
 from constants import ClassificationMetric, RegressionMetric, RunMode, SplitName
 from context.base_context import BaseContext
-from context.model_context import ModelContext, QualityResult
 from context.context_builder import ContextBuilder
+from context.model_context import ModelContext, QualityResult
 from context.tabiclv2_context import TabICLv2_Context
 from openml_task import OpenMLTask
 from openml_task_builder import OpenMLTaskBuilder
@@ -30,6 +30,7 @@ class RunExecuter:
         self.io: RunIO
         self.ctx: ModelContext
         self._save_threads: List[threading.Thread] = []
+        self._save_errors: List[Exception] = []
 
     def _compute_qt_abs(self, base_quality_result: QualityResult, qt_pct: float) -> float:
         """Compute the absolute quality threshold by applying qt_pct degradation to the baseline metric."""
@@ -70,9 +71,12 @@ class RunExecuter:
 
     def _join_save_threads(self) -> None:
         """Wait for all background save threads to finish and clear the thread list."""
-        for th in self._save_threads:
+        threads, self._save_threads = self._save_threads, []
+        for th in threads:
             th.join()
-        self._save_threads.clear()
+        if self._save_errors:
+            errors, self._save_errors = self._save_errors, []
+            raise RuntimeError("Saving a pipeline snapshot or its results failed.") from errors[0]
 
     def run(
         self,
@@ -89,6 +93,7 @@ class RunExecuter:
         self.io.create_run_dir()
         self.pipelines = []
         self._save_threads = []
+        self._save_errors = []
 
         print(cfg)
 
@@ -98,10 +103,8 @@ class RunExecuter:
                     raise ValueError(f"mode='{cfg.mode}' requires openml_task_id.")
                 task = OpenMLTaskBuilder().build_task(cfg.openml_task_id)
 
-            baseline_folds = (
-                self._get_outer_folds_to_run(cfg, cfg.outer_fold) if cfg.baseline_only else None
-            )
-            self.ctx = ContextBuilder.build_context(cfg, task=task, outer_fold_indices=baseline_folds)
+            outer_folds_to_run = self._get_outer_folds_to_run(cfg, cfg.outer_fold)
+            self.ctx = ContextBuilder.build_context(cfg, task=task, outer_fold_indices=outer_folds_to_run)
 
             if not cfg.baseline_only and not isinstance(self.ctx, BaseContext):
                 raise ValueError("This model context does not support pruning; use baseline_only=True.")
@@ -109,10 +112,6 @@ class RunExecuter:
             total_outer = len(self.ctx.outer_fold_runtimes)
             if total_outer <= 0:
                 raise ValueError("No outer_fold_runtimes available.")
-
-            outer_folds_to_run = (
-                baseline_folds if baseline_folds is not None else self._get_outer_folds_to_run(cfg, total_outer)
-            )
 
             print(
                 f"[RUN] total_outer_folds={total_outer} | "
@@ -125,7 +124,7 @@ class RunExecuter:
                 print(f"START OUTER FOLD {outer_idx + 1}/{cfg.outer_fold}")
                 print(f"{'=' * 80}")
 
-                self.ctx.active_outer_fold_idx = runtime_idx if cfg.baseline_only else outer_idx
+                self.ctx.active_outer_fold_idx = runtime_idx
                 if isinstance(self.ctx, BaseContext):
                     self.ctx.reset_working_to_base()
 
@@ -151,26 +150,35 @@ class RunExecuter:
                     global_step: int,
                     outer_fold_idx: int,
                 ) -> None:
-                    """Spawn a background thread to persist the completed pipeline step and invoke the callback."""
+                    """Keep at most one background save and retain each snapshot until it completes."""
+                    self._join_save_threads()
+
                     def worker() -> None:
                         """Save the pipeline step, invoke the optional callback, and release the pruner model."""
-                        self.io.save_pipeline_step(
-                            pipeline=pipeline_obj,
-                            pruner=pruner,
-                            global_step=global_step,
-                            outer_fold_idx=outer_fold_idx,
-                        )
-
-                        if on_step_finished is not None:
-                            on_step_finished(
+                        try:
+                            self.io.save_pipeline_step(
                                 pipeline=pipeline_obj,
                                 pruner=pruner,
                                 global_step=global_step,
                                 outer_fold_idx=outer_fold_idx,
                             )
-                        
+
+                            if on_step_finished is not None:
+                                on_step_finished(
+                                    pipeline=pipeline_obj,
+                                    pruner=pruner,
+                                    global_step=global_step,
+                                    outer_fold_idx=outer_fold_idx,
+                                )
+                        except Exception as error:
+                            self._save_errors.append(error)
+                            return
+
                         if pruner is not None:
                             pruner.clear_model()
+                        elif not cfg.baseline_only:
+                            pipeline_obj.base_model = None
+                            pipeline_obj.base_pruning_state = None
 
                     th = threading.Thread(target=worker)
                     th.start()
@@ -184,10 +192,9 @@ class RunExecuter:
                         baseline_only=cfg.baseline_only,
                     )
 
+                    self._join_save_threads()
                     if not cfg.baseline_only:
                         self.io.save_runner_config(pipeline, outer_idx)
-                    else:
-                        self._join_save_threads()
                     self.io.save_final_model(pipeline, outer_idx)
 
                     self.pipeline = pipeline

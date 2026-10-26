@@ -3,15 +3,15 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, f1_score, log_loss, mean_absolute_error, mean_squared_error, roc_auc_score
-
 from constants import ClassificationMetric, DatasetType, QTAverage, RegressionMetric, SplitName
 from context.fold import Fold, OuterFoldRuntime
 from dataset import Dataset
+from sklearn.metrics import accuracy_score, f1_score, log_loss, mean_absolute_error, mean_squared_error, roc_auc_score
+
 
 @dataclass
 class QualityResult:
@@ -83,8 +83,15 @@ class ModelContext(ABC):
         """Run inference on X with the given model and return the raw prediction array used for quality evaluation."""
         raise NotImplementedError
 
-    def compute_quality(self, split: str = SplitName.VAL) -> QualityResult:
-        """Evaluate the selected fold without applying pruning state."""
+    def compute_quality(
+        self,
+        split: str = SplitName.VAL,
+        *,
+        evaluate_fold: Optional[Callable[[Fold, Any], QualityResult]] = None,
+    ) -> QualityResult:
+        """Evaluate folds, allowing pruning contexts to wrap each individual prediction."""
+        if evaluate_fold is None:
+            evaluate_fold = self.compute_quality_on_fold_runtime
         split_l = str(split).strip().lower()
         active_outer = self.active_outer_fold_runtime
         if split_l == SplitName.VAL:
@@ -95,7 +102,7 @@ class ModelContext(ABC):
                 active_outer.inner_runtimes,
                 start=1,
             ):
-                result = self.compute_quality_on_fold_runtime(
+                result = evaluate_fold(
                     inner_runtime.inner_fold.valid_fold,
                     inner_runtime.model,
                 )
@@ -128,7 +135,7 @@ class ModelContext(ABC):
             )
 
         if split_l == SplitName.TEST:
-            return self.compute_quality_on_fold_runtime(
+            return evaluate_fold(
                 active_outer.outer_fold.test_fold,
                 active_outer.outer_model,
             )

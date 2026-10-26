@@ -12,9 +12,8 @@ import numpy as np
 import psutil
 import torch
 import torch.nn as nn
-
 from constants import SplitName
-from context.fold import OuterFoldRuntime
+from context.fold import Fold, OuterFoldRuntime
 from context.model_context import ModelContext, ModelSnapshot, QualityResult
 from pruner.passthrough_bock import BasePassthroughBlock
 
@@ -109,6 +108,9 @@ class BaseContext(ModelContext):
     def __post_init__(self) -> None:
         """Initialize the base state by deep-copying fold runtimes and capturing initial pruning states."""
         outer_fold_runtimes_copy = copy.deepcopy(self.outer_fold_runtimes)
+        # Keep the isolated working runtimes, but do not also retain the originals.
+        # Historical models are owned by the pipeline's independent snapshots.
+        self.outer_fold_runtimes = outer_fold_runtimes_copy
 
         pruning_states: List[Optional[ActivePruningState]] = []
 
@@ -305,11 +307,15 @@ class BaseContext(ModelContext):
             )
             backups.append((model, backup))
 
-        for model in models:
-            self.run_fast_pruning(
-                pruning_state=pruning_state,
-                model=model,
-            )
+        try:
+            for model in models:
+                self.run_fast_pruning(
+                    pruning_state=pruning_state,
+                    model=model,
+                )
+        except Exception:
+            self._restore_materialized_models(backups)
+            raise
 
         return backups
 
@@ -459,14 +465,18 @@ class BaseContext(ModelContext):
     ) -> QualityResult:
         """Evaluate quality with the requested pruning state temporarily applied."""
         pruning_state = self._get_pruning_state_for_eval(use_working_state=use_working_state)
-        backups = self._materialize_pruning_state_temporarily(
-            pruning_state=pruning_state,
-            models=self._iter_eval_models(),
-        )
-        try:
-            return super().compute_quality(split)
-        finally:
-            self._restore_materialized_models(backups)
+
+        def evaluate_fold(fold: Fold, model: Any) -> QualityResult:
+            backups = self._materialize_pruning_state_temporarily(
+                pruning_state=pruning_state,
+                models=[model],
+            )
+            try:
+                return self.compute_quality_on_fold_runtime(fold, model)
+            finally:
+                self._restore_materialized_models(backups)
+
+        return super().compute_quality(split, evaluate_fold=evaluate_fold)
 
     def measure_baseline_snapshot(self) -> ModelSnapshot:
         """Add available pruning statistics to the common baseline evaluation."""
@@ -487,31 +497,25 @@ class BaseContext(ModelContext):
         """Return raw prediction arrays from each inner fold's validation set using the current pruning state."""
         pruning_state = self._get_pruning_state_for_eval(use_working_state=use_working_state)
         active_outer = self.active_outer_fold_runtime
-        models = [inner_runtime.model for inner_runtime in active_outer.inner_runtimes]
-        backups = self._materialize_pruning_state_temporarily(
-            pruning_state=pruning_state,
-            models=models,
-        )
+        outputs: List[np.ndarray] = []
+        total_inner = len(active_outer.inner_runtimes)
 
-        try:
-            outputs: List[np.ndarray] = []
-            total_inner = len(active_outer.inner_runtimes)
-
-            for idx, inner_runtime in enumerate(
-                active_outer.inner_runtimes,
-                start=1,
-            ):
+        for idx, inner_runtime in enumerate(active_outer.inner_runtimes, start=1):
+            backups = self._materialize_pruning_state_temporarily(
+                pruning_state=pruning_state,
+                models=[inner_runtime.model],
+            )
+            try:
                 print(f"[PRED][VAL] outer={self.active_outer_fold_idx} | inner={idx}/{total_inner}")
                 y_out = self.predict_for_quality(
                     inner_runtime.model,
                     inner_runtime.inner_fold.valid_fold.X,
                 )
                 outputs.append(np.asarray(y_out, dtype=float))
+            finally:
+                self._restore_materialized_models(backups)
 
-            return outputs
-
-        finally:
-            self._restore_materialized_models(backups)
+        return outputs
 
 
 
