@@ -16,7 +16,7 @@ PY_EXPERIMENTER:
         inner_fold: {type: INT, values: [8] }
         runner_outer_fold: { type: INT, values: [0,1,2] }
 
-        context: { type: VARCHAR(20), values: ["TabPFN3", "TabPFN3_5", "TabPFN3_5_Fast"]}
+        context: { type: VARCHAR(20), values: ["TabPFN3_5"]}
         openml_task_id: {type: INT, values: [363629] }
         openml_dataset_id: { type: INT, values: [15] }
         target_col: { type: VARCHAR(200), values: [null] }

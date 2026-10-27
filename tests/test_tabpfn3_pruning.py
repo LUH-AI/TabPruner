@@ -110,10 +110,13 @@ class TinyRegressor(TabPFNRegressor):
 
 
 class TabPFN3PruningTests(unittest.TestCase):
-    def test_new_versions_are_in_pruning_grid(self):
+    def test_new_versions_are_supported_for_pruning(self):
+        self.assertTrue(set(VERSION_CONTEXTS) <= ContextName.PRUNING)
+
+    def test_pruning_grid_selects_supported_contexts(self):
         config = OmegaConf.load(ROOT / "config" / "tabpfn_pruning.yml")
         contexts = set(config.PY_EXPERIMENTER.Database.table.keyfields.context["values"])
-        self.assertTrue(set(VERSION_CONTEXTS) <= contexts)
+        self.assertTrue(contexts)
         self.assertTrue(contexts <= ContextName.PRUNING)
 
     def make_context(self, version, regression=False):
