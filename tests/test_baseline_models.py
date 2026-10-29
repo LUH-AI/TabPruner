@@ -91,6 +91,23 @@ class BaselineModelTests(unittest.TestCase):
                 BASELINE_CONTEXTS["TabPFN2"].create_model(2, "cpu", 7)
         create.assert_not_called()
 
+    def test_baseline_automatically_limits_large_tasks_to_three_seeds(self):
+        runner = ExperimenterRunner(Mock(), Mock())
+        for rows, seed, expected_skip in (
+            (2500, 9, False), (2501, 2, False), (2501, 3, True), (2501, 9, True),
+        ):
+            with self.subTest(rows=rows, seed=seed):
+                runner.cfg = self.config(
+                    mode="tabarena", context="TabPFN3_5", seed=seed,
+                    openml_task_id=123, tabarena_suite_id=457,
+                )
+                with patch("experimenter_runner.OpenMLTaskBuilder.build_task",
+                           return_value=SimpleNamespace(dataset_type=1, num_classes=2)), \
+                     patch("experimenter_runner.Dataset.get_meta_from_id",
+                           return_value={"num_samples": rows, "num_features": 4}):
+                    skipped, _ = runner._should_skip_run()
+                self.assertEqual(skipped, expected_skip)
+
     def test_new_contexts_require_baseline_mode(self):
         for name in ContextName.ALL - ContextName.PRUNING:
             self.config(context=name).validate()
@@ -101,7 +118,8 @@ class BaselineModelTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         cfg = yaml.safe_load((root / "config/tabpfn_baselines.yml").read_text(encoding="utf-8"))
         fields = cfg["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
-        self.assertEqual(fields["context"]["values"], ["TabPFN3_5"])
+        self.assertEqual(fields["context"]["values"],
+                         ["TabPFN2_5", "TabPFN2_6", "TabPFN3_5", "TabICLv2"])
         self.assertEqual(fields["baseline_only"]["values"], [1])
         for key, value in fields.items():
             if key not in {"context", "seed", "runner_outer_fold", "openml_task_id"}:

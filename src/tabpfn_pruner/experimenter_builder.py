@@ -81,7 +81,7 @@ class ExperimenterBuilder:
             raise ValueError(
                 "Baseline experiments must not contain pruning keyfields: "
                 + ", ".join(unexpected)
-                + ". Use config/tabpfn_baselines.yml or config/tabpfn_baselines_hard.yml."
+                + ". Use config/tabpfn_baselines.yml."
             )
         if keyfields.get("baseline_only", {}).get("values") != [1]:
             raise ValueError("Baseline experiments require baseline_only values: [1].")

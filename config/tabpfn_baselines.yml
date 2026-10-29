@@ -1,4 +1,5 @@
-# Soft tasks: 34 tasks x 10 seeds x 3 folds x TabPFN3.5 = 1020 experiments.
+# TabArena: 10 seeds for tasks with <=2500 rows, 3 seeds for larger tasks.
+# The runner skips large-task seeds 3-9 automatically; no manual soft/hard switch.
 # Used automatically when run.baseline_only is true.
 # Only model, task, seed and selected outer fold vary.
 # Pruning settings are intentionally omitted: baseline_only ignores the defaults
@@ -11,7 +12,7 @@ PY_EXPERIMENTER:
     database: tabpfn_pruning_db
 
     table:
-      name: tabpfn_baselines_35_soft
+      name: tabpfn_baselines
 
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
@@ -20,8 +21,8 @@ PY_EXPERIMENTER:
         outer_fold: {type: INT, values: [3] }
         runner_outer_fold: { type: INT, values: [0,1,2] }
 
-        context: { type: VARCHAR(20), values: ["TabPFN3_5"] }
-        openml_task_id: {type: INT, values: [363612,363614,363615,363619,363621,363623,363624,363625,363626,363629,363632,363671,363674,363675,363676,363678,363679,363681,363682,363684,363685,363686,363691,363694,363696,363698,363700,363702,363704,363706,363707,363708,363711,363712] }
+        context: { type: VARCHAR(20), values: ["TabPFN2_5", "TabPFN2_6", "TabPFN3_5", "TabICLv2"] }
+        openml_task_id: {type: INT, values: [363629] } # Replaced by the suite's tasks in tabarena mode
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
 
       resultfields:

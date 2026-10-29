@@ -43,11 +43,10 @@
 # - After that, the mode-specific overrides from above are applied.
 
 execution:
-  baseline_config: tabpfn_baselines.yml # Soft tasks; use tabpfn_baselines_hard.yml for hard tasks
   backend: py_experimenter  # local | py_experimenter; experiment YAML keyfields override run defaults
 
 start:
-  mode: task  # Keep explicit task lists from the baseline YAML; tabarena replaces them with the full suite
+  mode: tabarena  # dataset | task | tabarena | runner | restore
   tabarena_suite_id: 457  # Required for mode=tabarena; TabArena Suite v1: 457
   openml_task_id: 363621  # Required for mode=task or mode=tabarena with backend local
   openml_dataset_id: 46913  # Required for mode=dataset with backend local
@@ -55,7 +54,7 @@ start:
   restore_path: ''  # Required for mode=restore
 
 run:
-  baseline_only: true # Selects execution.baseline_config; evaluates once per model/task/seed/outer fold
+  baseline_only: true # Selects tabpfn_baselines.yml; no pruning; tabarena limits large tasks to seeds 0-2
   qt_pct: 5.0 # quality threshold to limit the quality loss
   seed: 0 # seed is shuffling the parameters for the entrie run
   outer_fold: 3 # the amount of outer folds

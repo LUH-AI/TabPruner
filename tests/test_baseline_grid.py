@@ -17,35 +17,31 @@ from experimenter_builder import ExperimenterBuilder
 
 
 class BaselineGridTests(unittest.TestCase):
-    def test_task_lists_produce_only_required_experiments(self):
+    def test_suite_grid_has_no_pruning_matrix(self):
         app = AppConfigLoader.load(str(ROOT / "config/config.yml"))
         self.assertTrue(app.run.baseline_only)
-        self.assertEqual(app.start.mode, "task")
-        self.assertEqual(app.execution.baseline_config, "tabpfn_baselines.yml")
-        task_sets = []
-        for filename, count, seeds in (
-            ("tabpfn_baselines.yml", 1020, list(range(10))),
-            ("tabpfn_baselines_hard.yml", 153, list(range(3))),
-        ):
-            with self.subTest(filename=filename):
-                path = ExperimenterBuilder().build_effective_pyexperimenter_config(
-                    app, str(ROOT / "config" / filename)
-                )
-                try:
-                    fields = yaml.safe_load(Path(path).read_text(encoding="utf-8"))[
-                        "PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
-                    self.assertEqual(fields["context"]["values"], ["TabPFN3_5"])
-                    self.assertEqual(fields["seed"]["values"], seeds)
-                    self.assertEqual(fields["runner_outer_fold"]["values"], [0, 1, 2])
-                    self.assertEqual(math.prod(len(v["values"]) for v in fields.values()), count)
-                    for field in fields.values():
-                        self.assertEqual(len(field["values"]), len(set(field["values"])))
-                    task_sets.append(set(fields["openml_task_id"]["values"]))
-                finally:
-                    os.remove(path)
-        self.assertEqual(len(task_sets[0]), 34)
-        self.assertEqual(len(task_sets[1]), 17)
-        self.assertFalse(task_sets[0] & task_sets[1])
+        self.assertEqual(app.start.mode, "tabarena")
+        self.assertEqual(app.start.tabarena_suite_id, 457)
+        task_ids = list(range(51))
+        with patch("experimenter_builder.OpenMLTaskBuilder.get_task_ids_from_suite",
+                   return_value=task_ids) as get_tasks:
+            path = ExperimenterBuilder().build_effective_pyexperimenter_config(
+                app, str(ROOT / "config/tabpfn_baselines.yml")
+            )
+        try:
+            fields = yaml.safe_load(Path(path).read_text(encoding="utf-8"))[
+                "PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
+            get_tasks.assert_called_once_with(457)
+            self.assertEqual(fields["openml_task_id"]["values"], task_ids)
+            self.assertEqual(fields["context"]["values"],
+                             ["TabPFN2_5", "TabPFN2_6", "TabPFN3_5", "TabICLv2"])
+            self.assertEqual(fields["seed"]["values"], list(range(10)))
+            self.assertEqual(fields["runner_outer_fold"]["values"], [0, 1, 2])
+            self.assertEqual(math.prod(len(v["values"]) for v in fields.values()), 6120)
+            for field in fields.values():
+                self.assertEqual(len(field["values"]), len(set(field["values"])))
+        finally:
+            os.remove(path)
 
     def test_baseline_rejects_pruning_grid_before_creating_experiments(self):
         app = AppConfigLoader.load(str(ROOT / "config/config.yml"))
