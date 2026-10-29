@@ -227,11 +227,28 @@ contexts. Pruning rejects contexts that only implement `ModelContext`.
 For these baseline contexts, weight/structure and mask-size fields are null,
 and checkpoint storage writes the model without pruning-mask files.
 
-With `run.baseline_only: true`, the application automatically selects
-`config/tabpfn_baselines.yml` for the experiment backend. It uses a separate
-`tabpfn_baselines` database/table and enumerates nine fixed models, with one
-combination per model, task, seed and outer fold. Existing pruning experiments
-continue to use `config/tabpfn_pruning.yml`.
+With `run.baseline_only: true`, the experiment backend selects the file named
+by `execution.baseline_config` (relative to `config/`, default `tabpfn_baselines.yml`).
+Use `execution.backend: py_experimenter` and `start.mode: task` to preserve the
+explicit task lists. `start.mode: tabarena` replaces those lists with the entire suite.
+
+The configured separate baselines run only `TabPFN3_5`:
+
+| `execution.baseline_config` | Tasks | Seeds | Outer folds | Experiments | Table in `tabpfn_pruning_db` |
+| --- | --- | --- | --- | --- | --- |
+| `tabpfn_baselines.yml` (active) | 34 soft | 0–9 | 0–2 | 1,020 | `tabpfn_baselines_35_soft` |
+| `tabpfn_baselines_hard.yml` | 17 hard | 0–2 | 0–2 | 153 | `tabpfn_baselines_35_hard` |
+
+Run soft and hard separately, switching `execution.baseline_config` only after
+the first job finishes. Pruning settings inherited from `config.yml` do not
+affect baseline execution. Pruning keyfields in a baseline experiment YAML are
+rejected before the experiment table is filled, including when `baseline_only`
+is enabled through experiment keyfields. The new table names keep these runs
+separate from existing PC2 results; existing tables are not cleaned automatically.
+Setting `run.baseline_only: false` selects `config/tabpfn_pruning.yml` as before;
+restore the desired pruning start mode when switching back.
+
+The following nine model contexts remain supported:
 
 | Baseline context | Checkpoint selection |
 | --- | --- |

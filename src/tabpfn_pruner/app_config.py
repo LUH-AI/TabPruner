@@ -21,6 +21,7 @@ from constants import (
 @dataclass
 class ExecutionConfig:
     backend: str
+    baseline_config: str = "tabpfn_baselines.yml"
 
 
 @dataclass
@@ -83,7 +84,8 @@ class AppConfigLoader:
         run_raw = raw["run"]
 
         execution = ExecutionConfig(
-            backend=cls._parse_backend(execution_raw["backend"])
+            backend=cls._parse_backend(execution_raw["backend"]),
+            baseline_config=str(execution_raw.get("baseline_config", "tabpfn_baselines.yml")),
         )
 
         start = StartConfig(

@@ -50,7 +50,8 @@ class BaselineOnlyTests(unittest.TestCase):
     def test_default_and_experimenter_override(self):
         root = Path(__file__).resolve().parents[1]
         app = AppConfigLoader.load(str(root / "config" / "config.yml"))
-        self.assertFalse(app.run.baseline_only)
+        self.assertTrue(app.run.baseline_only)
+        app.run.baseline_only = False
         app.start.mode = "dataset"
         effective = ExperimenterBuilder().build_effective_app_cfg(app, {"baseline_only": "1"})
         self.assertTrue(ConfigResolver().resolve(effective).baseline_only)

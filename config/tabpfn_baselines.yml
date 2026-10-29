@@ -1,3 +1,4 @@
+# Soft tasks: 34 tasks x 10 seeds x 3 folds x TabPFN3.5 = 1020 experiments.
 # Used automatically when run.baseline_only is true.
 # Only model, task, seed and selected outer fold vary.
 # Pruning settings are intentionally omitted: baseline_only ignores the defaults
@@ -7,20 +8,20 @@ PY_EXPERIMENTER:
 
   Database:
     provider: mysql
-    database: tabpfn_pruning
+    database: tabpfn_pruning_db
 
     table:
-      name: tabpfn_baselines
+      name: tabpfn_baselines_35_soft
 
       keyfields:
         run_id: { type: VARCHAR(64), values: ["__AUTO__"] }
-        seed: { type: INT, values: [0,1,2] }
+        seed: { type: INT, values: [0,1,2,3,4,5,6,7,8,9] }
         baseline_only: { type: INT, values: [1] } # baseline evaluation only
         outer_fold: {type: INT, values: [3] }
         runner_outer_fold: { type: INT, values: [0,1,2] }
 
-        context: { type: VARCHAR(20), values: ["TabPFN2", "TabPFN2_5", "RealTabPFN2_5", "TabPFN2_6", "TabPFN3", "TabPFN3_5", "TabPFN3_5_Fast", "TabICL", "TabICLv2"]}
-        openml_task_id: {type: INT, values: [363629] }
+        context: { type: VARCHAR(20), values: ["TabPFN3_5"] }
+        openml_task_id: {type: INT, values: [363612,363614,363615,363619,363621,363623,363624,363625,363626,363629,363632,363671,363674,363675,363676,363678,363679,363681,363682,363684,363685,363686,363691,363694,363696,363698,363700,363702,363704,363706,363707,363708,363711,363712] }
         qt_avg: { type: VARCHAR(20), values: ["macro"] }
 
       resultfields:

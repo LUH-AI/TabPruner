@@ -101,10 +101,10 @@ class BaselineModelTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         cfg = yaml.safe_load((root / "config/tabpfn_baselines.yml").read_text(encoding="utf-8"))
         fields = cfg["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
-        self.assertEqual(set(fields["context"]["values"]), ContextName.ALL)
+        self.assertEqual(fields["context"]["values"], ["TabPFN3_5"])
         self.assertEqual(fields["baseline_only"]["values"], [1])
         for key, value in fields.items():
-            if key not in {"context", "seed", "runner_outer_fold"}:
+            if key not in {"context", "seed", "runner_outer_fold", "openml_task_id"}:
                 self.assertEqual(len(value["values"]), 1, key)
 
     def test_builder_fits_one_selected_model_without_pruning(self):

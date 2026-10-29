@@ -40,6 +40,12 @@ class ExperimenterBuilder:
         """Return a path to a (possibly rewritten) PyExperimenter YAML config adjusted for the active run mode."""
         mode = app_cfg.start.mode
 
+        cfg = self._load_yaml(pyexperimenter_config_path)
+        keyfields = cfg["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
+        baseline_values = keyfields.get("baseline_only", {}).get("values", [])
+        if app_cfg.run.baseline_only or any(self._parse_bool(value) for value in baseline_values):
+            self._validate_baseline_keyfields(keyfields)
+
         if mode == RunMode.RUNNER:
             runner_path = app_cfg.start.runner_path
             if runner_path is None:
@@ -51,8 +57,6 @@ class ExperimenterBuilder:
             )
 
         if mode == RunMode.TASK:
-            cfg = self._load_yaml(pyexperimenter_config_path)
-            keyfields = cfg["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]
             self._neutralize_task_bound_keyfields(keyfields)
             return self._write_temp_yaml(cfg, "task_mode_")
 
@@ -63,6 +67,24 @@ class ExperimenterBuilder:
             )
 
         return pyexperimenter_config_path
+
+    @staticmethod
+    def _validate_baseline_keyfields(keyfields: Dict[str, Any]) -> None:
+        """Reject pruning grids before PyExperimenter creates baseline experiments."""
+        pruning_fields = {
+            "qt_pct", "inner_fold", "prepruner", "pipeline_order", "pruners",
+            "iterator", "iterations", "explorer_min_intervals", "explorer_max_depth",
+            "up_attempts_per_width", "sp_attempts_per_width", "max_intervals_limit",
+        }
+        unexpected = sorted(pruning_fields.intersection(keyfields))
+        if unexpected:
+            raise ValueError(
+                "Baseline experiments must not contain pruning keyfields: "
+                + ", ".join(unexpected)
+                + ". Use config/tabpfn_baselines.yml or config/tabpfn_baselines_hard.yml."
+            )
+        if keyfields.get("baseline_only", {}).get("values") != [1]:
+            raise ValueError("Baseline experiments require baseline_only values: [1].")
 
     def _apply_experimenter_as_primary_source(
         self,
