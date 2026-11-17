@@ -230,13 +230,13 @@ class ExperimenterRunner:
 
                 if not retryable:
                     print(f"[DB][{label}] Nicht-retrybarer Fehler: {e}")
-                    return False
+                    raise
 
                 if attempt >= max_attempts:
                     print(
                         f"[DB][{label}] Not saved after {max_attempts} attempts: {e}"
                     )
-                    return False
+                    raise
 
                 print(
                     f"[DB][{label}] Versuch {attempt}/{max_attempts} fehlgeschlagen: {e} | "

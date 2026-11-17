@@ -219,10 +219,7 @@ class ModelContext(ABC):
             except ValueError:
                 val = 0.0
         elif m == ClassificationMetric.LOG_LOSS:
-            try:
-                val = float(log_loss(y_true_idx, y_proba))
-            except ValueError:
-                val = float("inf")
+            val = float(log_loss(y_true_idx, y_proba, labels=np.arange(y_proba.shape[1])))
         else:
             raise ValueError(f"Unsupported classification metric: {m}")
 

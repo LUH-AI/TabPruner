@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import torch
 from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.metrics import log_loss
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "tabpfn_pruner"))
 
@@ -88,6 +89,74 @@ class ModelContextTests(unittest.TestCase):
         runtime = ctx.active_outer_fold_runtime
         runtime.inner_runtimes = [InnerFoldRuntime(InnerFold([], runtime.outer_fold.test_fold), ctx.model)]
         self.assertAlmostEqual(ctx.compute_quality("val").metric_value, 0)
+
+    def test_log_loss_handles_classes_missing_from_validation_fold(self):
+        ctx = self.context(classification=True)
+        ctx.metric = "log_loss"
+        probabilities = np.array([[0.1, 0.8, 0.1], [0.2, 0.6, 0.2]])
+        for classes, targets in (
+            (np.array(["rare", "common", "other"]), np.array(["common", "common"])),
+            (np.array([10, 20, 30]), np.array([20, 20])),
+        ):
+            with self.subTest(classes=classes):
+                model = SimpleNamespace(classes_=classes, predict_proba=Mock(return_value=probabilities))
+                fold = Fold(pd.DataFrame({"x": [0, 1]}), targets)
+                result = ctx.compute_quality_on_fold_runtime(fold, model)
+                self.assertAlmostEqual(result.metric_value, -np.log([0.8, 0.6]).mean())
+                self.assertTrue(np.isfinite(result.metric_value))
+
+    def test_invalid_log_loss_is_not_hidden_as_infinity(self):
+        ctx = self.context(classification=True)
+        ctx.metric = "log_loss"
+        with patch("context.model_context.log_loss", side_effect=ValueError("invalid predictions")):
+            with self.assertRaisesRegex(ValueError, "invalid predictions"):
+                ctx.compute_quality("test")
+
+    def test_log_loss_with_all_classes_matches_previous_calculation(self):
+        ctx = self.context(classification=True)
+        ctx.metric = "log_loss"
+        for probabilities in (
+            np.array([[0.8, 0.2], [0.3, 0.7]]),
+            np.array([[0.8, 0.1, 0.1], [0.2, 0.7, 0.1], [0.1, 0.2, 0.7]]),
+        ):
+            with self.subTest(classes=probabilities.shape[1]):
+                targets = np.arange(probabilities.shape[1])
+                model = SimpleNamespace(classes_=targets, predict_proba=Mock(return_value=probabilities))
+                fold = Fold(pd.DataFrame({"x": targets}), targets)
+                result = ctx.compute_quality_on_fold_runtime(fold, model)
+                self.assertAlmostEqual(result.metric_value, log_loss(targets, probabilities))
+
+    def test_pipeline_logging_failure_propagates(self):
+        processor = Mock()
+        processor.process_logs.side_effect = ValueError("inf can not be used with MySQL")
+        runner = ExperimenterRunner(Mock(), processor)
+        runner.cfg = self.config()
+        ctx = self.context()
+        runner.run_executer = SimpleNamespace(ctx=ctx)
+        pipeline = PrunerPipeline(None)
+        with self.assertRaisesRegex(ValueError, "inf can not be used with MySQL"):
+            pipeline.run(ctx, 0, baseline_only=True,
+                         on_step_finished=lambda pipe, pruner, step, fold: runner._on_pipeline_step_finished(
+                             pipeline=pipe, pruner=pruner, global_step=step, outer_fold_idx=fold,
+                         ))
+        processor.process_logs.assert_called_once()
+        processor.process_results.assert_not_called()
+
+    def test_database_retries_then_propagates_failure(self):
+        runner = ExperimenterRunner(Mock(), Mock())
+        write = Mock(side_effect=RuntimeError("lost connection"))
+        with patch("experimenter_runner.time.sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "lost connection"):
+                runner._retry_db_call(write, label="test")
+        self.assertEqual(write.call_count, 5)
+        self.assertEqual(sleep.call_count, 4)
+
+    def test_database_retry_can_recover(self):
+        runner = ExperimenterRunner(Mock(), Mock())
+        write = Mock(side_effect=[RuntimeError("lost connection"), None])
+        with patch("experimenter_runner.time.sleep"):
+            self.assertTrue(runner._retry_db_call(write, label="test"))
+        self.assertEqual(write.call_count, 2)
 
     def test_pruning_entry_points_reject_model_context(self):
         ctx = self.context()
