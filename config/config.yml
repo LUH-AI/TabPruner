@@ -54,7 +54,7 @@ start:
   restore_path: ''  # Required for mode=restore
 
 run:
-  baseline_only: true # Selects tabpfn_baselines.yml; no pruning; tabarena limits large tasks to seeds 0-2
+  baseline_only: false # Selects tabpfn_pruning.yml to execute existing pruning experiments.
   qt_pct: 5.0 # quality threshold to limit the quality loss
   seed: 0 # seed is shuffling the parameters for the entrie run
   outer_fold: 3 # the amount of outer folds

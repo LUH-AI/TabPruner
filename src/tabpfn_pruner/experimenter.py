@@ -52,8 +52,9 @@ def run_pyexperimenter(
             log_file=log_path,
             use_codecarbon=False,
         )
-        exp.fill_table_from_config()
-        exp.execute(run_experiment_factory(app_config_path))
+        # Execute the existing queue without creating additional experiments.
+        # exp.fill_table_from_config()
+        exp.execute(run_experiment_factory(app_config_path), max_experiments=1)
     finally:
         if temp_created and os.path.exists(effective_pyexp_path):
             os.remove(effective_pyexp_path)
