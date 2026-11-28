@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from inspect import signature
 from typing import Any, Optional
 
 import torch.nn as nn
@@ -38,18 +39,33 @@ class PassthroughBlockTabPFN(BasePassthroughBlock):
     Typically expects the main tensor as the first positional argument
     or alternatively as x/src in kwargs.
     """
+    def __init__(self, template: Optional[nn.Module] = None) -> None:
+        super().__init__(template=template)
+        # Recent v2.5/v2.6 blocks return (hidden states, KV cache), including
+        # when no cache is requested. Older library versions return a tensor.
+        self.returns_kv = template is not None and "return_kv" in signature(template.forward).parameters
+
     def forward(self, *args: Any, **kwargs: Any) -> Any:
-        """Return the first positional argument or a recognised keyword tensor unchanged."""
-        if len(args) > 0:
-            return args[0]
+        """Preserve the input and the replaced block's return convention."""
+        if args:
+            hidden_states = args[0]
+        else:
+            for key in ("x_BRCE_container", "x", "src", "hidden_states"):
+                if key in kwargs:
+                    hidden_states = kwargs[key]
+                    break
+            else:
+                raise TypeError(
+                    "PassthroughBlockTabPFN.forward() could not find an input tensor."
+                )
 
-        for key in ("x", "src", "hidden_states"):
-            if key in kwargs:
-                return kwargs[key]
-
-        raise TypeError(
-            "PassthroughBlockTabPFN.forward() could not find an input tensor."
-        )
+        if self.returns_kv:
+            # Match TabPFN's ownership-transfer convention used outside
+            # gradient checkpointing: the tensor is wrapped in a one-item list.
+            if isinstance(hidden_states, list):
+                hidden_states = hidden_states.pop(0)
+            return hidden_states, None
+        return hidden_states
 
 
 class PassthroughBlockTabPFN3(PassthroughBlockTabPFN):
