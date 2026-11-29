@@ -43,7 +43,12 @@ class PassthroughBlockTabPFN(BasePassthroughBlock):
         super().__init__(template=template)
         # Recent v2.5/v2.6 blocks return (hidden states, KV cache), including
         # when no cache is requested. Older library versions return a tensor.
-        self.returns_kv = template is not None and "return_kv" in signature(template.forward).parameters
+        if isinstance(template, PassthroughBlockTabPFN):
+            # Reapplying a pruning state may replace an existing bypass. Its
+            # generic forward signature no longer exposes the original API.
+            self.returns_kv = template.returns_kv
+        else:
+            self.returns_kv = template is not None and "return_kv" in signature(template.forward).parameters
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
         """Preserve the input and the replaced block's return convention."""
