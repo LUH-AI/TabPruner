@@ -213,3 +213,17 @@ artifacts/
 analysis/notebooks/plots/
 *.ipynb_checkpoints
 *.db
+
+# Local experiment outputs and database snapshots
+/plots/
+/logs/
+.test-cache/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+.env.*
+!.env.example
+
+# Local OpenML dataset cache (downloaded on demand)
+/openml/datasets/

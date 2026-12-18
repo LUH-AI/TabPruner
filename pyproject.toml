@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "tabpfn-pruner"
 version = "0.1.0"
@@ -27,20 +31,33 @@ requires-python = ">=3.11,<3.12"
 
 dependencies = [
   "numpy==2.4.4",
-  "pandas==3.0.1",
+  "pandas==2.3.3",
   "pyyaml==6.0.3",
-  "scikit-learn==1.8.0",
+  "scikit-learn==1.6.1",
   "scipy==1.17.1",
   "torch==2.11.0",
+  "psutil==7.2.2",
 ]
 
 [project.optional-dependencies]
 experiments = [
   "openml==0.15.1",
+  "pyarrow==23.0.1",
   "py-experimenter==1.4.2",
+  "codecarbon==3.2.5",
   "pymysql==1.1.2",
   "tabicl==2.0.3",
   "tabpfn==9.1.0",
+  "huggingface-hub==1.8.0",
+  "safetensors==0.8.0",
+  "omegaconf==2.3.0",
+]
+
+analysis = [
+  "matplotlib==3.10.1",
+  "jupyterlab==3.6.8",
+  "ipykernel==6.29.5",
+  "ipython==9.10.1",
 ]
 
 test = [
@@ -51,13 +68,8 @@ test = [
   "ipdb",
 ]
 
-[project.urls]
-homepage = "https://anonymous.url/tabpfn_pruner"
-bugs = "https://anonymous.url/tabpfn_pruner/issues"
-changelog = "https://anonymous.url/tabpfn_pruner/blob/master/changelog.md"
-
 [project.scripts]
-tabpfn_pruner = "tabpfn_pruner.cli:app"
+tabpfn_pruner = "tabpfn_pruner.__main__:main"
 
 [tool.ruff]
 line-length = 120

@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46923,
-  "dataset_name": "diamonds",
-  "target_name": "price",
-  "num_samples": 53940,
-  "num_features": 10
-}

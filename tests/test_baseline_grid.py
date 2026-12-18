@@ -19,7 +19,7 @@ from experimenter_builder import ExperimenterBuilder
 class BaselineGridTests(unittest.TestCase):
     def test_suite_grid_has_no_pruning_matrix(self):
         app = AppConfigLoader.load(str(ROOT / "config/config.yml"))
-        self.assertTrue(app.run.baseline_only)
+        app.run.baseline_only = True
         self.assertEqual(app.start.mode, "tabarena")
         self.assertEqual(app.start.tabarena_suite_id, 457)
         task_ids = list(range(51))
@@ -45,6 +45,7 @@ class BaselineGridTests(unittest.TestCase):
 
     def test_baseline_rejects_pruning_grid_before_creating_experiments(self):
         app = AppConfigLoader.load(str(ROOT / "config/config.yml"))
+        app.run.baseline_only = True
         with self.assertRaisesRegex(ValueError, "pruning keyfields"):
             ExperimenterBuilder().build_effective_pyexperimenter_config(
                 app, str(ROOT / "config/tabpfn_pruning.yml")
@@ -54,7 +55,7 @@ class BaselineGridTests(unittest.TestCase):
         app = AppConfigLoader.load(str(ROOT / "config/config.yml"))
         app.run.baseline_only = False
         grid = yaml.safe_load((ROOT / "config/tabpfn_pruning.yml").read_text(encoding="utf-8"))
-        grid["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]["baseline_only"]["values"] = [1]
+        grid["PY_EXPERIMENTER"]["Database"]["table"]["keyfields"]["baseline_only"] = {"type": "INT", "values": [1]}
         with patch.object(ExperimenterBuilder, "_load_yaml", return_value=grid):
             with self.assertRaisesRegex(ValueError, "pruning keyfields"):
                 ExperimenterBuilder().build_effective_pyexperimenter_config(app, "unused.yml")

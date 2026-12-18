@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46915,
-  "dataset_name": "churn",
-  "target_name": "CustomerChurned",
-  "num_samples": 5000,
-  "num_features": 20
-}

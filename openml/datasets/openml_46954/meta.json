@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46954,
-  "dataset_name": "QSAR_fish_toxicity",
-  "target_name": "LC50",
-  "num_samples": 907,
-  "num_features": 7
-}

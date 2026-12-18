@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46938,
-  "dataset_name": "Is-this-a-good-customer",
-  "target_name": "bad_client_target",
-  "num_samples": 1723,
-  "num_features": 14
-}

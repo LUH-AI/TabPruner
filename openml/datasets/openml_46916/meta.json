@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46916,
-  "dataset_name": "coil2000_insurance_policies",
-  "target_name": "MobileHomePolicy",
-  "num_samples": 9822,
-  "num_features": 86
-}

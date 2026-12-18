@@ -5,11 +5,11 @@
 # Pruning settings are intentionally omitted: baseline_only ignores the defaults
 # inherited from config.yml. outer_fold remains fixed to preserve the splits.
 PY_EXPERIMENTER:
-  n_jobs: 1
+  n_jobs: 1 # Concurrent workers; each worker processes pending experiments sequentially.
 
   Database:
     provider: mysql
-    database: tabpfn_pruning_db
+    database: tabpfn_pruning # LUIS database containing the existing baseline queue.
 
     table:
       name: tabpfn_baselines

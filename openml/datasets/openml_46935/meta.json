@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46935,
-  "dataset_name": "HR_Analytics_Job_Change_of_Data_Scientists",
-  "target_name": "LookingForJobChange",
-  "num_samples": 19158,
-  "num_features": 13
-}

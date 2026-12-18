@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46969,
-  "dataset_name": "NATICUSdroid",
-  "target_name": "Malware",
-  "num_samples": 7491,
-  "num_features": 87
-}

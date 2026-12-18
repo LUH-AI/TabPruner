@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46947,
-  "dataset_name": "online_shoppers_intention",
-  "target_name": "Revenue",
-  "num_samples": 12330,
-  "num_features": 18
-}

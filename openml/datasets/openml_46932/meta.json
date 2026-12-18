@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46932,
-  "dataset_name": "heloc",
-  "target_name": "RiskPerformance",
-  "num_samples": 10459,
-  "num_features": 24
-}

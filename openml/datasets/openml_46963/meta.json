@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46963,
-  "dataset_name": "website_phishing",
-  "target_name": "WebsiteType",
-  "num_samples": 1353,
-  "num_features": 10
-}

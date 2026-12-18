@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46921,
-  "dataset_name": "diabetes",
-  "target_name": "TestedPositiveForDiabetes",
-  "num_samples": 768,
-  "num_features": 9
-}

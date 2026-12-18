@@ -1,252 +1,177 @@
 # TabPFN Pruner
 
-Pruning pipeline for TabPFN models with support for unstructured pruning, structured interval-based pruning, and transformer block pruning.
+A modular pruning framework for tabular foundation models. It supports quality-threshold-aware unstructured and structured interval pruning, Transformer Block Pruning (TBP), hierarchical interval refinement, and fixed or search-based candidate selection. Experiments can be logged through PyExperimenter and saved or replayed using runner files.
 
-## Overview
+## Installation
 
-TabPFN Pruner provides a modular pruning framework for:
-
-- incremental pruning of TabPFN models
-- quality-threshold-aware pruning
-- comparison of pruning strategies and iterator designs
-- reproducible pruning pipelines through exported runner files
-
-## Features
-
-### Quality-threshold-aware pruning
-
-- every pruning candidate is evaluated against a baseline
-- pruning steps are accepted only if the configured quality threshold is satisfied
-
-### Pruning strategies
-
-- unstructured interval pruning
-- structured interval pruning of MLP components
-- transformer block pruning
-
-### Interval-based pruning
-
-- parameter space is randomly permuted and divided into intervals
-- intervals are evaluated independently
-- intervals can be accepted or rejected individually
-
-### Accumulation-based interval search
-
-- multiple valid intervals can be accepted per iteration
-- pruning accumulates across iterations
-
-### Hierarchical interval refinement
-
-- high-impact intervals can be recursively refined
-- refinement follows a depth-first strategy
-- configurable maximum refinement depth
-
-### Adaptive interval adjustment
-
-- interval count increases automatically if no valid intervals are found
-- enables finer-grained pruning decisions at higher sparsity
-
-### Iterator-based pruning control
-
-- supports `search`, `fixed`, and `runner` iterators
-- multiple pruners can be evaluated per iteration
-- candidates are compared using KL divergence between prediction distributions
-
-### Experiment orchestration
-
-- integration with **PyExperimenter**
-- reproducible seeds and intermediate logging
-- database-backed experiment tracking
-
-### Runner JSON replay
-
-- each run exports a runner JSON
-- runner files contain the complete pruning pipeline
-- runs can be replayed exactly using `mode: runner`
-
-### Artifact storage
-
-- automatic artifact generation
-- optional sparse and compressed storage modes
-- stored runner files and metadata
-
----
-
-# Installation
-
-## Requirements
-
-- Python 3.11
-- pip
-- virtualenv or venv
-
-Tested with:
-
-```bash
-python --version
-# Python 3.11.9
-```
-
-## Create Virtual Environment
+Use **Python 3.11** (tested with 3.11.9) and run from the repository root:
 
 ```bash
 python -m venv .venv
 ```
 
-Activate the environment.
-
-Linux / macOS:
+Activate the environment on Linux/macOS:
 
 ```bash
 source .venv/bin/activate
 ```
 
-Windows PowerShell:
+Or on Windows PowerShell:
 
 ```powershell
-.venv\Scripts\activate
+.venv\Scripts\Activate.ps1
 ```
 
-## Install Dependencies
+Install **one** of the following profiles on Linux or Windows, depending on your hardware.
+
+CPU only:
 
 ```bash
-pip install -e ".[experiments]"
+python -m pip install -r requirements_cpu.txt
 ```
 
----
+NVIDIA GPU (CUDA 12.8 PyTorch build; requires a compatible NVIDIA driver):
 
-# Project Structure
+```bash
+python -m pip install -r requirements_gpu.txt
+```
 
-Important project files and directories:
+Both profiles install the project in editable mode, including the experiment and analysis dependencies. They use the same dependency versions from `pyproject.toml` and differ only in the PyTorch build. The versions are pinned to the validated development/analysis environment where possible; they are not intended to track the newest releases automatically. The pruner automatically selects CUDA if it is available, otherwise CPU. On Linux, `make cpu` and `make gpu` provide shortcuts for the respective profiles.
 
-- `config/`
-  - contains the YAML configuration files used to define experiments and execution settings
+On macOS, use `python -m pip install -e ".[experiments,analysis]"` for the platform's default PyTorch build; this environment has not been tested separately.
 
-- `config.yml`
-  - main application configuration loaded by `main.py`
+Check the selected runtime:
 
-- `config/tabpfn_pruning.yml`
-  - PyExperimenter configuration for experiment grids, database fields, and logging
+```bash
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
 
-- `analysis/`
-  - contains Jupyter notebooks for result analysis and visualization
+An editable installation is required because the program reads configuration and caches from the source checkout. Install pretrained checkpoints through the respective model libraries, following their access and usage terms.
 
-## `config.yml`
+## OpenML datasets and offline execution
 
-Defines the global base configuration:
+OpenML datasets are not intended to be distributed with this repository. The
+pruner first checks its local dataset cache, even when an internet connection is
+available. If the required files are not cached, it retrieves them from OpenML
+and stores them locally. To use the pruner without internet access, first
+populate the cache by loading the required datasets while online, or download
+them on another machine and copy the complete cached dataset directories into
+`openml/datasets/` before running the experiments.
 
-- execution backend
-- run mode
-- pruning parameters
-- iterator configuration
-- storage configuration
-- model context
-
-These values are loaded first and validated before execution.
-
-## `tabpfn_pruning.yml`
-
-Defines the PyExperimenter experiment grid:
-
-- parameter combinations
-- database schema
-- result fields
-- logging tables
-- experiment keyfields
-
-When using the `py_experimenter` backend, matching values from `tabpfn_pruning.yml` override values from `config.yml`.
-
-Effective configuration:
+The expected cache layout (relative to the repository root) is:
 
 ```text
-config.yml + overrides from tabpfn_pruning.yml
+openml/datasets/
+  openml_<dataset_id>/
+    data.parquet
+    meta.json
 ```
 
----
+Both files are required for offline dataset loading. The Parquet file contains
+the dataset, including its target column, and `meta.json` contains its OpenML
+metadata. Task and TabArena suite metadata must also have been cached if those
+run modes are used. Pretrained model checkpoints and any other required
+resources must be available locally for fully offline experiments.
 
-# Run Modes
+The dataset cache is excluded via `.gitignore` and is not part of the source
+code distribution.
 
-## `dataset`
+## Running experiments
 
-Runs directly on an OpenML dataset.
+Configure `config/config.yml` and run the following command from the repository root:
 
-Required:
+```bash
+python -m tabpfn_pruner
+```
 
-- `openml_dataset_id`
+### Run modes
 
-The following values are taken directly from `config.yml`:
+| `start.mode` | Required settings | Description |
+| --- | --- | --- |
+| `dataset` | `openml_dataset_id` | Load an OpenML dataset directly; metrics and optional target override come from `run`. |
+| `task` | `openml_task_id` | Resolve dataset, target and task-specific metrics from OpenML task metadata. |
+| `tabarena` | `tabarena_suite_id` | Run tasks from an OpenML TabArena benchmark suite. |
+| `runner` | `runner_path` | Replay a previously exported pruning pipeline. |
+| `restore` | `restore_path` | Restore a pruned model from saved artifacts; match the original model and evaluation settings. |
 
-- `target_col`
-- `metric_cl`
-- `metric_reg`
+### Local execution
 
----
+For a single local pruning run without a database queue, edit the existing keys in `config/config.yml` (retain other required keys):
 
-## `task`
+```yaml
+execution:
+  backend: local
+start:
+  mode: task
+  openml_task_id: 363629
+run:
+  baseline_only: false
+  context: TabPFN2_6
+  seed: 0
+  outer_fold: 3
+  inner_fold: 8
+  runner_outer_fold: 0
+  qt_pct: 1.0
+  iterator: fixed
+  pipeline_order: [SP-INT, UP-INT]
+  prepruner: TBP
+  iterations: 50
+  explorer_min_intervals: 1
+  explorer_max_depth: 2
+  up_attempts_per_width: 1
+  sp_attempts_per_width: 1
+```
 
-Runs on an OpenML task.
+Run `python -m tabpfn_pruner` from the checkout. This requires model access and suitable compute; it is an example of a configuration, not a guarantee of matching historical wall-clock measurements.
 
-Required:
+### Database-backed execution
 
-- `openml_task_id`
+Set `execution.backend: py_experimenter`. The base settings in `config/config.yml` are overridden by the experiment keyfields in the selected YAML:
 
-The following values are resolved automatically from the OpenML task metadata:
+- `config/tabpfn_pruning.yml` for pruning (`run.baseline_only: false`).
+- `config/tabpfn_baselines.yml` for standalone baselines (`run.baseline_only: true`).
 
-- dataset id
-- target column
-- metrics
+In TabArena mode the task IDs are obtained from the suite (457 in the recorded experiments). The current runner processes one pending experiment from an existing database queue per invocation; it does not automatically initialize the queue. Configure database access and initialize the appropriate experiment table before launching workers. Existing result tables are not automatically modified or cleaned.
 
----
+### Baseline-only evaluation
 
-## `tabarena`
+Set `run.baseline_only: true` to evaluate an unpruned model on the outer training/test split. Inner folds, validation, prepruning and pruning are skipped. The single `BASE` log records test quality and inference time, while validation fields are null. Checkpoint storage is available, but no pruning runner is exported. This applies to `dataset`, `task` and `tabarena` modes. Pruning keyfields are not allowed in baseline experiment grids.
 
-For an evaluation without pruning, set `run.baseline_only: true` in
-`config/config.yml`. With the `py_experimenter` backend, this selects
-`config/tabpfn_baselines.yml`, where the `baseline_only` keyfield is fixed to
-`values: [1]`.
+Use `runner_outer_fold` to select an outer fold or `-1` to evaluate all outer folds. The baseline grid uses the four paper models and three outer folds; tasks with more than 2,500 samples are restricted to seeds 0–2, while smaller tasks use seeds 0–9. Additional model support limits may cause skips.
 
-This fits one model on the outer training split and evaluates the test split
-once per selected outer fold. Inner models, validation evaluations, prepruning,
-and pruning iterations are skipped. `context`, seed, outer splits, and metrics
-are unchanged. A single `BASE` log contains test quality and inference time;
-validation fields are null and the final result reuses this evaluation with zero
-pruning iterations. Checkpoint storage remains available, but no pruning runner
-file is exported. This option applies to dataset, task, and tabarena runs.
+### Replay and restore
 
-Use `runner_outer_fold` to select a fold, or `-1` to evaluate all outer folds.
-Keep only one value for each irrelevant pruning keyfield (such as `qt_pct`,
-`iterator`, and `prepruner`) in baseline experiments to avoid duplicate runs.
-The default `baseline_only: false` preserves the pruning workflow.
+To replay a saved pruning pipeline, set:
 
-Model contexts share fold access and quality evaluation through
-`context/model_context.py::ModelContext`. A baseline model only needs to implement
-`context_name` and `predict_for_quality`; fitting remains in the fold runtime
-builder. `BaseContext` extends this interface with pruning state, masks, and
-pruning operations, and remains the parent of the existing TabPFN and TabICL
-contexts. Pruning rejects contexts that only implement `ModelContext`.
-For these baseline contexts, weight/structure and mask-size fields are null,
-and checkpoint storage writes the model without pruning-mask files.
+```yaml
+start:
+  mode: runner
+  runner_path: path/to/runner.json
+```
 
-With `run.baseline_only: true`, the experiment backend automatically selects
-`config/tabpfn_baselines.yml`. No separate soft/hard setting is needed.
-The active configuration uses `start.mode: tabarena`, suite 457,
-`TabPFN2_5`, `TabPFN2_6`, `TabPFN3_5` and `TabICLv2`, seeds 0–9 and three
-outer folds. Tasks are loaded from the suite.
-The existing runner rule automatically skips seeds 3–9 for tasks with more
-than 2,500 rows; smaller tasks use all ten seeds.
+For checkpoint restoration, use `start.mode: restore` and set `start.restore_path`. Ensure that dataset, context, seed, fold and metric settings match the original run. Restoration is supported for compatible checkpoints; historical exports may require the original library versions.
 
-For the 34 soft and 17 hard tasks and four models, this plans 6,120 experiments:
-4,692 baseline measurements and 1,428 combinations skipped by the seed rule.
-Model support limits can cause additional skips. Results use the single table
-`tabpfn_pruning_db.tabpfn_baselines`.
+### Configuration reference
 
-Pruning settings inherited from `config.yml` do not affect baseline execution.
-Pruning keyfields in a baseline experiment YAML are rejected before the table
-is filled, including when `baseline_only` is enabled through experiment keyfields.
-Existing result tables are not modified or cleaned automatically.
-Setting `run.baseline_only: false` selects `config/tabpfn_pruning.yml` as before.
+All parameters and defaults are defined in `config/config.yml` and the experiment YAML files.
 
-The following nine model contexts remain supported:
+| Setting (`run`) | Purpose |
+| --- | --- |
+| `context` | Model/backend selection. |
+| `baseline_only` | Enable standalone, unpruned baseline evaluation. |
+| `qt_pct` | Allowed validation-quality degradation as a percentage. |
+| `seed`, `outer_fold`, `inner_fold`, `runner_outer_fold` | Random seed, cross-validation fold counts and selected outer fold. |
+| `iterator` | `fixed`: predefined pruning order; `search`: evaluate candidates using pruning effectiveness and KL divergence; `runner`: replay stored steps. |
+| `pruners`, `pipeline_order`, `prepruner` | Available pruners, fixed order, and optional initial pruning stage. |
+| `iterations` | Maximum pruning iterations. |
+| `up_attempts_per_width`, `sp_attempts_per_width` | Attempts per interval width for unstructured and structured pruning. |
+| `explorer_min_intervals`, `explorer_max_depth`, `max_intervals_limit` | Hierarchical interval refinement and interval-count limits. |
+| `metric_cl`, `metric_reg`, `qt_avg`, `target_col` | Evaluation metrics, F1 averaging and target override for direct dataset runs. |
+| `storage_mode`, `debug_print` | Artifact storage (`normal`, `zipped`, both or `null`) and console verbosity. |
+
+### Supported models
+
+The following contexts are supported for baseline evaluation. All except `RealTabPFN2_5` and `TabICL` also support pruning.
 
 | Baseline context | Checkpoint selection |
 | --- | --- |
@@ -282,285 +207,83 @@ backend. Local runs report unsupported combinations as an error. Authentication
 and initial weight downloads use the libraries' normal local setup; Plus and
 Thinking/API models are not included.
 
-Run a small real classification/regression check with
-`python scripts/smoke_baselines.py --offline` (cached weights only), or omit
-`--offline` to permit downloads. Results are saved to
-`artifacts/baseline_smoke_results.json`. These checks use small synthetic datasets
-and are not performance measurements for the Pareto analysis.
+For TabPFN-3, TabPFN-3.5 and TabPFN-3.5-Fast, pruning targets the two MLP projections and full `icl_blocks`; the feature encoders, column aggregation and output heads are retained. The model's block return contract is preserved and preprocessing prevents cached backbone representations from bypassing the updated weights.
 
-Runs experiments for a complete TabArena suite.
+## Reproducing the analysis
 
-Required:
+The full CSV export is named `tabpruner_full_database_csv_20261218.zip`. It contains 21 tables (1,404,255 rows, including overlapping historical and intermediate tables), the SQLite schema, a manifest and an explanation of the CSV format. The final pruning analysis uses `tabpfn_pruning_final_correction` and `tabpfn_pruning_final_correction__pipeline_steps`; the archive also contains standalone baseline results, used in the comparative analyses. The archive is intended to be published separately on Hugging Face and is not included in the Git repository. The download link will be added once available.
 
-- `tabarena_suite_id`
+SHA-256 of the current CSV export: `98f603237674a6e30ec602e02ea655e6cabee3be9535f4726b2f81b54afa630c`.
 
-The corresponding OpenML task ids are injected automatically into the PyExperimenter configuration.
+If the SQLite snapshot is provided directly, place it at `artifacts/db/tabpfn_pruning_with_luis_baselines_20261125.sqlite`. Alternatively, restore the released CSV archive locally (the command refuses to overwrite an existing database):
 
----
-
-## `runner`
-
-Replays a pruning pipeline from a runner JSON file.
-
-Required:
-
-- `runner_path`
-
-Runner files contain:
-
-- pruning parameters
-- iterator configuration
-- exact pruning steps
-
----
-
-## `restore`
-
-Restores a pruned model from stored artifacts.
-
-Required:
-
-- `openml_dataset_id`
-- `context`
-
-Depending on dataset type, at least one metric must also be configured.
-
----
-
-# Important Parameters
-
-## General
-
-- `qt_pct`
-  - allowed quality degradation in percent
-
-- `seed`
-  - random seed
-
-- `outer_fold`
-  - outer cross-validation fold
-
-- `inner_fold`
-  - inner cross-validation fold
-
-- `runner_outer_fold`
-  - selected outer fold during replay
-
-- `context`
-  - model backend
-
-Supported contexts:
-
-- `TabPFN2`
-- `TabPFN2_5`
-- `TabPFN2_6`
-- `TabPFN3`
-- `TabPFN3_5`
-- `TabPFN3_5_Fast`
-- `TabICLv2`
-
-TabPFN-3, TabPFN-3.5 and TabPFN-3.5-Fast pruning uses the two MLP projections and complete
-blocks in `icl_blocks`. Feature-distribution encoders, column aggregation and
-output heads are retained. Block replacements preserve the `(hidden_states,
-kv_entry)` return contract. Pruning uses `fit_preprocessors` so cached backbone
-representations cannot bypass changed weights. Select the model with
-`run.context` or the `context` grid in `config/tabpfn_pruning.yml`.
-
-Run the pruning and database integration tests without pretrained downloads:
-
-```bash
-python -m unittest discover -s tests -p "test_tabpfn3_pruning.py" -v
+```sh
+python analysis/restore_results.py path/to/tabpruner_full_database_csv_20261218.zip artifacts/db/tabpfn_pruning_with_luis_baselines_20261125.sqlite
 ```
 
-These tests use small randomly initialized instances of the real model
-architectures and a temporary SQLite database with the production PyExperimenter
-result/log schema. They do not write to the experiment database.
+The restore utility preserves SQL NULL values, checks the column names and row counts against the manifest, and checks SQLite integrity. Use the trusted research archive only.
 
-Pruning fits only the selected outer folds, while preserving the original split
-indices in checkpoints, runner files and database callbacks. The context retains
-one isolated set of fitted runtimes. Validation, test and search predictions
-apply and restore masks one model at a time, keeping temporary weight backups
-bounded to the model currently being evaluated.
+Start JupyterLab from the notebook directory:
 
-Historical snapshots remain independent model copies. The executor permits only
-one background save at a time and releases a step snapshot only after checkpoint
-serialization and the result callback complete. The initial model copy is
-released after its baseline snapshot is processed; the final model is kept until
-final serialization. Background save failures propagate to the experiment runner.
-Regression tests cover normal/zipped checkpoints, sparse restoration, runner
-replay, multiple outer folds and failures during prediction or persistence:
-
-```bash
-python -m unittest discover -s tests -p "test_pruning_memory.py" -v
+```sh
+cd analysis/notebooks
+python -m jupyterlab
 ```
 
-To check cached pretrained checkpoints on CPU against small samples of the
-locally cached OpenML tasks:
+Open `TabPFN Pruner Explorer.ipynb`, select the Python environment created during installation, and run all cells in order. The default backend is SQLite. To use a different local snapshot, set `TABPRUNER_DB_PATH` to its absolute path before launching JupyterLab. The notebook and its accompanying Python modules generate figures, tables and numerical exports in `plots/` relative to the notebook working directory.
+
+### Recorded pruning settings
+
+The final correction table records the following shared settings: three outer folds, eight inner folds, 50 maximum iterations, one minimum refinement interval, maximum refinement depth two, one attempt per interval width for each pruner, and the fixed pipeline order `sp-int,up-int`. TabPFN-2.5, TabPFN-2.6 and TabICLv2 have recorded configurations at quality thresholds 1% and 5%, both candidate-selection strategies and with/without TBP. TabPFN-3.5 has recorded configurations only at 1% with the fixed strategy, with/without TBP. The database contains skipped and incomplete records as well as measurements; these settings describe recorded configurations, not counts of successful runs.
+
+For the exact recorded combinations and their coverage, query the restored database:
+
+```sql
+SELECT context, qt_pct, iterator, prepruner, pruners, pipeline_order,
+       seed, outer_fold, inner_fold, runner_outer_fold, openml_task_id,
+       metric_cl, metric_reg, qt_avg, iterations, explorer_min_intervals,
+       explorer_max_depth, up_attempts_per_width, sp_attempts_per_width,
+       status, final_skipped, COUNT(*) AS records
+FROM tabpfn_pruning_final_correction
+GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21;
+```
+
+## Tests
+
+Install the test extra in the same environment, then run:
 
 ```bash
+python -m pip install -e ".[experiments,analysis,test]"
+python -m pytest
+```
+
+The tests include pruning, restoration, memory management, baseline grids, database integration and analysis aggregation. They use small initialized models, mocks and temporary databases rather than downloading pretrained checkpoints or writing to the experiment database.
+
+Optional functional checks with real pretrained checkpoints:
+
+```bash
+python scripts/smoke_baselines.py --offline
 python scripts/check_pretrained_pruning.py --output runs/pretrained-check --model-timeout 900
 ```
 
-This checks both classification and regression using the production context
-builder, one estimator, 48 training rows and 8 evaluation rows. For each task it
-applies and restores one unstructured, structured and transformer-block pruning
-step separately. Snapshot counters are checked against the physically modified
-parameters and active rows; predictions and inference timing are evaluated again.
-The complete pretrained backbone is retained. This is a functional check, not a
-full experiment or a quality/speed benchmark. Tasks with more than 2,500 rows are
-reported as deferred by default; `--max-task-rows`, `--task-ids` and the timeout
-options control the scope. JSONL, CSV and per-model logs are written to the output
-folder, separately from the experiment database. Use a fresh output folder for
-each run.
+The first command requires cached model weights (omit `--offline` to allow downloads); the second tests pruning/restoration on small samples of cached OpenML tasks on CPU. Use a fresh output directory for each run. These are functional checks, not performance benchmarks.
 
----
+## Project structure
 
-## Iterator Configuration
+| Path | Contents |
+| --- | --- |
+| `src/tabpfn_pruner/` | Model contexts, pruners, iterators, experiment execution and storage. |
+| `config/` | Main configuration and pruning/baseline experiment grids. |
+| `analysis/` | Result restoration, Jupyter notebook and analysis helpers. |
+| `scripts/` | Functional checks. |
+| `tests/` | Automated regression tests. |
+| `openml/` | OpenML suite/task metadata and local dataset cache. |
+| `artifacts/`, `runs/` | Local results and generated artifacts (not versioned). |
 
-- `iterator`
-  - iterator strategy
+The pruning framework can be extended by implementing the `BasePruner` or `BaseIterator` interface. `ModelContext` supplies the common baseline interface; `BaseContext` extends it with pruning state and operations. Pruning fits only the selected outer folds and limits temporary weight backups to the model being evaluated. See the implementation and regression tests for details.
 
-Supported iterators:
+## License
 
-- `search`
-- `fixed`
-- `runner`
+The authored source code is licensed under the [MIT License](LICENSE). Third-party datasets, checkpoints and experimental data retain their applicable licenses and attribution requirements.
 
-### `search`
-
-Evaluates multiple pruning candidates and selects the best candidate according to KL divergence and pruning effectiveness.
-
-### `fixed`
-
-Executes pruners in a predefined order.
-
-### `runner`
-
-Replays pruning steps from a runner JSON file.
-
----
-
-## Pruning Parameters
-
-- `pruners`
-  - available pruners for the search iterator
-
-- `pipeline_order`
-  - fixed pruning order for the fixed iterator
-
-- `prepruner`
-  - optional pruning stage executed before the iterator
-
-Example:
-
-```yaml
-prepruner: TBP
-```
-
----
-
-## Metrics
-
-- `metric_cl`
-  - classification metric
-
-- `metric_reg`
-  - regression metric
-
-- `qt_avg`
-  - averaging strategy for classification metrics
-
-Typical values:
-
-- `macro`
-- `micro`
-
----
-
-## Interval Search Parameters
-
-- `up_attempts_per_width`
-  - attempts per interval width for unstructured pruning
-
-- `sp_attempts_per_width`
-  - attempts per interval width for structured pruning
-
-- `explorer_min_intervals`
-  - minimum accepted intervals before refinement
-
-- `explorer_max_depth`
-  - maximum recursive refinement depth
-
-- `max_intervals_limit`
-  - maximum number of explored intervals before termination
-
----
-
-## Debugging and Storage
-
-- `debug_print`
-  - enables verbose debug output
-
-- `storage_mode`
-  - controls artifact storage behavior
-
----
-
-# Execution
-
-The project is started through `main.py`.
-
-```bash
-python main.py
-```
-
-## Run with PyExperimenter
-
-Configure:
-
-```yaml
-execution:
-  backend: py_experimenter
-```
-
-Then execute:
-
-```bash
-python main.py
-```
-
----
-
-## Replay a Runner File
-
-Configure:
-
-```yaml
-start:
-  mode: runner
-  runner_path: path/to/runner.json
-```
-
-Then execute:
-
-```bash
-python main.py
-```
-
----
-
-# Extensions
-
-The architecture supports custom iterators and pruning strategies.
-
-## `BaseIterator`
-
-- controls pruning execution and scheduling
-- custom iterators can inherit from this class
-
-## `BasePruner`
-
-- defines the pruning interface
-- custom pruning strategies can inherit from this class
-
-This abstraction allows new pruning methods to integrate seamlessly into the existing iterator framework.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.

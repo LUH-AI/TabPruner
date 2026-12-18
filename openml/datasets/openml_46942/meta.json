@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46942,
-  "dataset_name": "miami_housing",
-  "target_name": "SALE_PRC",
-  "num_samples": 13776,
-  "num_features": 16
-}

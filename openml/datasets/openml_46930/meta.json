@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46930,
-  "dataset_name": "hazelnut-spread-contaminant-detection",
-  "target_name": "Contaminated",
-  "num_samples": 2400,
-  "num_features": 31
-}

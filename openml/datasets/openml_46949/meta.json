@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46949,
-  "dataset_name": "physiochemical_protein",
-  "target_name": "ResidualSize",
-  "num_samples": 45730,
-  "num_features": 10
-}

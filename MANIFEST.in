@@ -1,10 +1,9 @@
 include CONTRIBUTING.md
-include HISTORY.md
 include LICENSE
 include README.md
+include requirements_cpu.txt
+include requirements_gpu.txt
 
 recursive-include tests *
 recursive-exclude * __pycache__
 recursive-exclude * *.py[co]
-
-recursive-include docs *.md Makefile *.jpg *.png *.gif

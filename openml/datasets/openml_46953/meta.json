@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46953,
-  "dataset_name": "QSAR-TID-11",
-  "target_name": "MEDIAN_PXC50",
-  "num_samples": 5742,
-  "num_features": 1025
-}

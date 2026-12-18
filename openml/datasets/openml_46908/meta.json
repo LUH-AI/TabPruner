@@ -1,7 +1,0 @@
-{
-  "dataset_id": 46908,
-  "dataset_name": "APSFailure",
-  "target_name": "AirPressureSystemFailure",
-  "num_samples": 76000,
-  "num_features": 171
-}
